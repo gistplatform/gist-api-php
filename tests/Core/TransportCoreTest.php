@@ -6,13 +6,13 @@ namespace Gist\Api\Tests\Core;
 
 use Gist\Api\ApiError;
 use Gist\Api\ConnectionError;
-use Gist\Api\Internal\Response;
 use Gist\Api\Internal\TransportFailure;
-use Gist\Api\Internal\Validation;
 use Gist\Api\NotFoundError;
-use Gist\Api\Page;
+use Gist\Api\RateLimitError;
 use Gist\Api\ServerError;
 use Gist\Api\Tests\Support\Harness;
+use Gist\Api\Tests\Support\ScriptedHttpClient;
+use Gist\Api\Tests\Support\TestClient;
 use Gist\Api\UnprocessableEntityError;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -23,21 +23,21 @@ final class TransportCoreTest extends TestCase
 
     public function testCORE_023_contacts_create_raises_on_http_200_errors_body_with_first_message(): void
     {
-        $harness = new Harness(maxRetries: 2);
-        $harness->http->raw(200, self::ERROR_FIXTURE);
-        $body = Validation::attributes(null, ['email' => 'a@example.com']);
+        $http = new ScriptedHttpClient();
+        $http->raw(200, self::ERROR_FIXTURE);
+        $client = new TestClient('tok', maxRetries: 2, http: $http);
 
         try {
-            $harness->transport->requestRaw('POST', '/contacts', body: $body, expect: 'contact');
+            $client->contacts->create(email: 'a@example.com');
             self::fail('Expected UnprocessableEntityError');
         } catch (UnprocessableEntityError $error) {
             self::assertSame(200, $error->status);
             self::assertSame('Something went wrong. Please try again later.', $error->getMessage());
             self::assertSame([], $error->errors);
             self::assertSame(self::ERROR_FIXTURE, $error->body);
-            self::assertSame([], $harness->pauses);
-            self::assertSame(1, $harness->http->requestCount());
-            $request = $harness->http->lastRequest();
+            self::assertSame([], $client->pauses);
+            self::assertSame(1, $http->requestCount());
+            $request = $http->lastRequest();
             self::assertSame('POST', $request->method);
             self::assertSame('https://api.getgist.com/contacts', $request->url);
             self::assertSame('{"email":"a@example.com"}', $request->body);
@@ -46,33 +46,29 @@ final class TransportCoreTest extends TestCase
 
     public function testCORE_024_contacts_batch_create_raises_on_http_200_errors_body(): void
     {
-        $harness = new Harness(maxRetries: 2);
-        $harness->http->raw(200, self::ERROR_FIXTURE);
-        $body = ['contacts' => [['email' => 'a@example.com']]];
+        $http = new ScriptedHttpClient();
+        $http->raw(200, self::ERROR_FIXTURE);
+        $client = new TestClient('tok', maxRetries: 2, http: $http);
 
         $this->expectException(UnprocessableEntityError::class);
         $this->expectExceptionMessage('Something went wrong. Please try again later.');
 
         try {
-            $harness->transport->requestRaw('POST', '/contacts/batch', body: $body, expect: 'batch_id');
+            $client->contacts->batchCreate(contacts: [['email' => 'a@example.com']]);
         } finally {
-            self::assertSame(1, $harness->http->requestCount());
-            self::assertSame('{"contacts":[{"email":"a@example.com"}]}', $harness->http->lastRequest()->body);
+            self::assertSame(1, $http->requestCount());
+            self::assertSame('{"contacts":[{"email":"a@example.com"}]}', $http->lastRequest()->body);
         }
     }
 
     public function testCORE_025_conversations_tag_raises_generic_message_for_bare_number_errors(): void
     {
-        $harness = new Harness(maxRetries: 2);
-        $harness->http->raw(200, '{"errors":[422]}');
+        $http = new ScriptedHttpClient();
+        $http->raw(200, '{"errors":[422]}');
+        $client = new TestClient('tok', maxRetries: 2, http: $http);
 
         try {
-            $harness->transport->requestRaw(
-                'POST',
-                '/conversations/7/tags',
-                body: ['tags' => 'a,b', 'message_id' => 1],
-                expect: 'conversation',
-            );
+            $client->conversations->tag(7, tags: 'a,b', message_id: 1);
             self::fail('Expected UnprocessableEntityError');
         } catch (UnprocessableEntityError $error) {
             self::assertSame('The API returned errors with HTTP 200', $error->getMessage());
@@ -82,11 +78,12 @@ final class TransportCoreTest extends TestCase
     public function testCORE_026_http_200_structured_errors_keep_entries_and_extract_code_and_message(): void
     {
         $body = '{"errors":[{"code":"invalid","message":"Name is invalid"}]}';
-        $harness = new Harness(maxRetries: 2);
-        $harness->http->raw(200, $body);
+        $http = new ScriptedHttpClient();
+        $http->raw(200, $body);
+        $client = new TestClient('tok', maxRetries: 2, http: $http);
 
         try {
-            $harness->transport->requestRaw('POST', '/conversations', body: ['body' => 'hi'], expect: 'conversation');
+            $client->conversations->create(body: 'hi');
             self::fail('Expected UnprocessableEntityError');
         } catch (UnprocessableEntityError $error) {
             self::assertSame('Name is invalid', $error->getMessage());
@@ -97,71 +94,72 @@ final class TransportCoreTest extends TestCase
 
     public function testCORE_027_present_envelope_wins_over_errors_key_on_http_200(): void
     {
-        $harness = new Harness();
-        $harness->http->raw(200, '{"contact":{"id":5},"errors":["ignored"]}');
+        $http = new ScriptedHttpClient();
+        $http->raw(200, '{"contact":{"id":5},"errors":["ignored"]}');
+        $client = new TestClient('tok', http: $http);
 
-        $raw = $harness->transport->requestRaw('GET', '/contacts/5', expect: 'contact');
+        $result = $client->contacts->find(5);
 
-        self::assertSame(['id' => 5], Response::unwrap($raw, 'contact'));
+        self::assertSame(['id' => 5], $result);
     }
 
     public function testCORE_028_empty_errors_list_does_not_raise_on_http_200(): void
     {
-        $harness = new Harness();
-        $harness->http->raw(200, '{"errors":[]}');
+        $http = new ScriptedHttpClient();
+        $http->raw(200, '{"errors":[]}');
+        $client = new TestClient('tok', http: $http);
 
-        $raw = $harness->transport->requestRaw('GET', '/contacts/5', expect: 'contact');
+        $result = $client->contacts->find(5);
 
-        self::assertSame(['errors' => []], Response::unwrap($raw, 'contact'));
+        self::assertSame(['errors' => []], $result);
     }
 
     public function testCORE_029_methods_without_expected_key_leave_errors_alone_batch_status(): void
     {
         $body = ['status' => 'completed', 'errors' => [['email' => 'bad', 'message' => 'Invalid email']]];
-        $harness = new Harness();
-        $harness->http->json(200, $body);
+        $http = new ScriptedHttpClient();
+        $http->json(200, $body);
+        $client = new TestClient('tok', http: $http);
 
-        $result = $harness->transport->request('GET', '/contacts/batch/b1');
+        $result = $client->contacts->batchStatus('b1');
 
         self::assertSame($body, $result);
     }
 
     public function testCORE_030_subscribe_calls_leave_errors_alone(): void
     {
-        $harness = new Harness();
-        $harness->http->json(200, ['errors' => ['x']]);
-        $body = Validation::mergeForced(
-            Validation::attributes(null, ['email' => 'a@example.com']),
-            ['id' => 3],
-        );
+        $http = new ScriptedHttpClient();
+        $http->json(200, ['errors' => ['x']]);
+        $client = new TestClient('tok', http: $http);
 
-        $result = $harness->transport->request('POST', '/campaigns', body: $body);
+        $result = $client->campaigns->subscribe(3, email: 'a@example.com');
 
         self::assertSame(['errors' => ['x']], $result);
-        self::assertSame('{"email":"a@example.com","id":3}', $harness->http->lastRequest()->body);
+        self::assertSame('{"email":"a@example.com","id":3}', $http->lastRequest()->body);
     }
 
     public function testCORE_031_list_call_raises_when_records_key_is_missing_and_http_200_has_errors(): void
     {
-        $harness = new Harness();
-        $harness->http->raw(200, self::ERROR_FIXTURE);
+        $http = new ScriptedHttpClient();
+        $http->raw(200, self::ERROR_FIXTURE);
+        $client = new TestClient('tok', http: $http);
 
         $this->expectException(UnprocessableEntityError::class);
 
-        $harness->transport->requestRaw('GET', '/contacts', expect: 'contacts');
+        $client->contacts->list();
     }
 
     public function testCORE_032_following_next_page_link_that_returns_http_200_errors_raises(): void
     {
-        $harness = new Harness();
-        $harness->http->json(200, [
+        $http = new ScriptedHttpClient();
+        $http->json(200, [
             'contacts' => [['id' => 1]],
             'pages' => ['next' => 'https://api.getgist.com/contacts?page=2'],
         ]);
-        $harness->http->raw(200, self::ERROR_FIXTURE);
-        $harness->http->raw(200, self::ERROR_FIXTURE);
-        $raw = $harness->transport->requestRaw('GET', '/contacts', expect: 'contacts');
-        $page = new Page($harness->transport, $raw, 'contacts');
+        $http->raw(200, self::ERROR_FIXTURE);
+        $http->raw(200, self::ERROR_FIXTURE);
+        $client = new TestClient('tok', http: $http);
+        $page = $client->contacts->list();
 
         try {
             $page->nextPage();
@@ -176,51 +174,54 @@ final class TransportCoreTest extends TestCase
         } catch (UnprocessableEntityError) {
             self::addToAssertionCount(1);
         }
-        self::assertSame(3, $harness->http->requestCount());
+        self::assertSame(3, $http->requestCount());
     }
 
     public function testCORE_033_http_200_errors_are_not_retried_even_on_get(): void
     {
-        $harness = new Harness(maxRetries: 2);
-        $harness->http->raw(200, self::ERROR_FIXTURE);
+        $http = new ScriptedHttpClient();
+        $http->raw(200, self::ERROR_FIXTURE);
+        $client = new TestClient('tok', maxRetries: 2, http: $http);
 
         try {
-            $harness->transport->requestRaw('GET', '/contacts/5', expect: 'contact');
+            $client->contacts->find(5);
             self::fail('Expected UnprocessableEntityError');
         } catch (UnprocessableEntityError) {
-            self::assertSame(1, $harness->http->requestCount());
-            self::assertSame([], $harness->pauses);
+            self::assertSame(1, $http->requestCount());
+            self::assertSame([], $client->pauses);
         }
     }
 
     public function testCORE_034_patch_and_delete_helpers_raise_on_http_200_errors(): void
     {
-        $harness = new Harness(maxRetries: 2);
-        $harness->http->raw(200, self::ERROR_FIXTURE);
-        $harness->http->raw(200, self::ERROR_FIXTURE);
+        $http = new ScriptedHttpClient();
+        $http->raw(200, self::ERROR_FIXTURE);
+        $http->raw(200, self::ERROR_FIXTURE);
+        $client = new TestClient('tok', maxRetries: 2, http: $http);
 
         try {
-            $harness->transport->requestRaw('PATCH', '/conversations/7', body: ['state' => 'closed'], expect: 'conversation');
+            $client->conversations->update(7, state: 'closed');
             self::fail('Expected UnprocessableEntityError');
         } catch (UnprocessableEntityError) {
             self::addToAssertionCount(1);
         }
         try {
-            $harness->transport->requestRaw('DELETE', '/tags/3', expect: 'tag');
+            $client->tags->delete(3);
             self::fail('Expected UnprocessableEntityError');
         } catch (UnprocessableEntityError) {
             self::addToAssertionCount(1);
         }
-        self::assertSame(2, $harness->http->requestCount());
+        self::assertSame(2, $http->requestCount());
     }
 
     public function testCORE_035_top_level_string_errors_value_raises_with_that_string_as_message(): void
     {
-        $harness = new Harness();
-        $harness->http->raw(200, '{"errors":"Invalid email"}');
+        $http = new ScriptedHttpClient();
+        $http->raw(200, '{"errors":"Invalid email"}');
+        $client = new TestClient('tok', http: $http);
 
         try {
-            $harness->transport->requestRaw('GET', '/contacts/5', expect: 'contact');
+            $client->contacts->find(5);
             self::fail('Expected UnprocessableEntityError');
         } catch (UnprocessableEntityError $error) {
             self::assertSame('Invalid email', $error->getMessage());
@@ -229,11 +230,12 @@ final class TransportCoreTest extends TestCase
 
     public function testCORE_036_non_empty_errors_object_raises_with_generic_http_200_message(): void
     {
-        $harness = new Harness();
-        $harness->http->raw(200, '{"errors":{"email":["is invalid"]}}');
+        $http = new ScriptedHttpClient();
+        $http->raw(200, '{"errors":{"email":["is invalid"]}}');
+        $client = new TestClient('tok', http: $http);
 
         try {
-            $harness->transport->requestRaw('GET', '/contacts/5', expect: 'contact');
+            $client->contacts->find(5);
             self::fail('Expected UnprocessableEntityError');
         } catch (UnprocessableEntityError $error) {
             self::assertSame('The API returned errors with HTTP 200', $error->getMessage());
@@ -244,48 +246,50 @@ final class TransportCoreTest extends TestCase
     public function testCORE_037_non_triggering_errors_values_are_returned_unchanged(): void
     {
         foreach ([0, true, ' '] as $value) {
-            $harness = new Harness();
-            $harness->http->json(200, ['errors' => $value]);
-            $raw = $harness->transport->requestRaw('GET', '/contacts/5', expect: 'contact');
+            $http = new ScriptedHttpClient();
+            $http->json(200, ['errors' => $value]);
+            $client = new TestClient('tok', http: $http);
 
-            self::assertSame(['errors' => $value], Response::unwrap($raw, 'contact'));
+            $result = $client->contacts->find(5);
+
+            self::assertSame(['errors' => $value], $result);
         }
     }
 
     public function testCORE_038_non_object_http_200_bodies_are_returned_unchanged(): void
     {
-        $harness = new Harness();
-        $harness->http->raw(200, '[1]');
-        $raw = $harness->transport->requestRaw('GET', '/contacts/5', expect: 'contact');
+        $http = new ScriptedHttpClient();
+        $http->raw(200, '[1]');
+        $client = new TestClient('tok', http: $http);
 
-        self::assertSame([1], Response::unwrap($raw, 'contact'));
+        $result = $client->contacts->find(5);
+
+        self::assertSame([1], $result);
     }
 
     public function testCORE_039_http_200_errors_are_not_retried_on_post(): void
     {
-        $harness = new Harness(maxRetries: 2);
-        $harness->http->raw(200, self::ERROR_FIXTURE);
+        $http = new ScriptedHttpClient();
+        $http->raw(200, self::ERROR_FIXTURE);
+        $client = new TestClient('tok', maxRetries: 2, http: $http);
 
         try {
-            $harness->transport->requestRaw(
-                'POST',
-                '/contacts',
-                body: ['email' => 'a@example.com'],
-                expect: 'contact',
-            );
+            $client->contacts->create(email: 'a@example.com');
             self::fail('Expected UnprocessableEntityError');
         } catch (UnprocessableEntityError) {
-            self::assertSame(1, $harness->http->requestCount());
+            self::assertSame(1, $http->requestCount());
+            self::assertSame([], $client->pauses);
         }
     }
 
     public function testCORE_040_http_200_errors_error_is_an_api_error(): void
     {
-        $harness = new Harness();
-        $harness->http->raw(200, self::ERROR_FIXTURE);
+        $http = new ScriptedHttpClient();
+        $http->raw(200, self::ERROR_FIXTURE);
+        $client = new TestClient('tok', http: $http);
 
         try {
-            $harness->transport->requestRaw('GET', '/contacts/5', expect: 'contact');
+            $client->contacts->find(5);
             self::fail('Expected ApiError');
         } catch (ApiError $error) {
             self::assertInstanceOf(UnprocessableEntityError::class, $error);
@@ -575,20 +579,24 @@ final class TransportCoreTest extends TestCase
 
     public function testCORE_110_connection_backoff_is_capped_at_10_seconds(): void
     {
-        $harness = new Harness(maxRetries: 6);
+        $http = new ScriptedHttpClient();
         for ($i = 0; $i < 7; $i++) {
-            $harness->http->failWith('connect', 'connect_timeout', new RuntimeException('connection timeout'));
+            $http->failWith('connect', 'connect_timeout', new RuntimeException('connection timeout'));
         }
+        $client = new TestClient('tok', maxRetries: 6, http: $http);
+        $client->jitterFraction = 1.0;
 
         try {
-            $harness->transport->request('GET', '/teams');
+            $client->teams->list();
             self::fail('Expected ConnectionError');
         } catch (ConnectionError) {
-            self::assertCount(6, $harness->pauses);
-            foreach ($harness->pauses as $pause) {
+            self::assertSame([0.625, 1.25, 2.5, 5.0, 10.0, 10.0], $client->pauses);
+            self::assertCount(6, $client->pauses);
+            foreach ($client->pauses as $pause) {
                 self::assertLessThanOrEqual(10.0, $pause);
             }
-            self::assertSame(10.0, $harness->pauses[5]);
+            self::assertSame(10.0, $client->pauses[5]);
+            self::assertSame(7, $http->requestCount());
         }
     }
 
@@ -608,15 +616,14 @@ final class TransportCoreTest extends TestCase
     public function testCORE_112_get_retries_503_and_succeeds(): void
     {
         $harness = new Harness(maxRetries: 2);
+        $harness->jitterFraction = 1.0;
         $harness->http->raw(503, '{"status":"error","errors":"Unavailable"}');
         $harness->http->raw(200, '{"teams":[]}');
 
         $result = $harness->transport->request('GET', '/teams');
 
         self::assertSame(['teams' => []], $result);
-        self::assertCount(1, $harness->pauses);
-        self::assertGreaterThanOrEqual(0.5, $harness->pauses[0]);
-        self::assertLessThanOrEqual(0.625, $harness->pauses[0]);
+        self::assertSame([0.625], $harness->pauses);
         self::assertSame(2, $harness->http->requestCount());
     }
 
@@ -625,16 +632,15 @@ final class TransportCoreTest extends TestCase
         $pauses = [];
         foreach ([502, 503, 504] as $status) {
             $harness = new Harness(maxRetries: 2);
+            $harness->jitterFraction = 1.0;
             $harness->http->raw($status, '');
             $harness->http->raw(200, '{}');
 
             self::assertSame([], $harness->transport->request('GET', '/retry-' . $status));
-            self::assertCount(1, $harness->pauses);
-            self::assertGreaterThanOrEqual(0.5, $harness->pauses[0]);
-            self::assertLessThanOrEqual(0.625, $harness->pauses[0]);
+            self::assertSame([0.625], $harness->pauses);
             $pauses[] = $harness->pauses[0];
         }
-        self::assertCount(3, $pauses);
+        self::assertSame([0.625, 0.625, 0.625], $pauses);
     }
 
     public function testCORE_114_post_does_not_retry_503(): void
@@ -656,6 +662,7 @@ final class TransportCoreTest extends TestCase
     public function testCORE_115_get_retries_read_timeout_and_succeeds(): void
     {
         $harness = new Harness(maxRetries: 2);
+        $harness->jitterFraction = 1.0;
         $cause = new RuntimeException('read timeout');
         $harness->http->fail(TransportFailure::readTimeout($cause));
         $harness->http->json(200, ['teams' => []]);
@@ -663,9 +670,7 @@ final class TransportCoreTest extends TestCase
         $result = $harness->transport->request('GET', '/teams');
 
         self::assertSame(['teams' => []], $result);
-        self::assertCount(1, $harness->pauses);
-        self::assertGreaterThanOrEqual(0.5, $harness->pauses[0]);
-        self::assertLessThanOrEqual(0.625, $harness->pauses[0]);
+        self::assertSame([0.625], $harness->pauses);
         self::assertSame(2, $harness->http->requestCount());
     }
 
@@ -690,15 +695,14 @@ final class TransportCoreTest extends TestCase
     public function testCORE_117_post_retries_connection_timeout_during_connect(): void
     {
         $harness = new Harness(maxRetries: 2);
+        $harness->jitterFraction = 1.0;
         $harness->http->failWith('connect', 'connect_timeout', new RuntimeException('connect timeout'));
         $harness->http->json(200, ['ok' => true]);
 
         $result = $harness->transport->request('POST', '/contacts', body: []);
 
         self::assertSame(['ok' => true], $result);
-        self::assertCount(1, $harness->pauses);
-        self::assertGreaterThanOrEqual(0.5, $harness->pauses[0]);
-        self::assertLessThanOrEqual(0.625, $harness->pauses[0]);
+        self::assertSame([0.625], $harness->pauses);
         self::assertSame(2, $harness->http->requestCount());
         self::assertSame('{}', $harness->http->requests()[0]->body);
         self::assertSame('{}', $harness->http->requests()[1]->body);
@@ -724,15 +728,14 @@ final class TransportCoreTest extends TestCase
     public function testCORE_119_post_retries_connect_phase_host_unreachable_error(): void
     {
         $harness = new Harness(maxRetries: 2);
+        $harness->jitterFraction = 1.0;
         $harness->http->failWith('connect', 'host_unreachable', new RuntimeException('host unreachable error'));
         $harness->http->json(200, ['ok' => true]);
 
         $result = $harness->transport->request('POST', '/contacts', body: []);
 
         self::assertSame(['ok' => true], $result);
-        self::assertCount(1, $harness->pauses);
-        self::assertGreaterThanOrEqual(0.5, $harness->pauses[0]);
-        self::assertLessThanOrEqual(0.625, $harness->pauses[0]);
+        self::assertSame([0.625], $harness->pauses);
         self::assertSame(2, $harness->http->requestCount());
     }
 
@@ -806,13 +809,14 @@ final class TransportCoreTest extends TestCase
     public function testCORE_125_get_retries_tls_error_during_request(): void
     {
         $harness = new Harness(maxRetries: 2);
+        $harness->jitterFraction = 1.0;
         $harness->http->fail(TransportFailure::tls(new RuntimeException('unexpected eof'), 'request'));
         $harness->http->json(200, ['teams' => []]);
 
         $result = $harness->transport->request('GET', '/teams');
 
         self::assertSame(['teams' => []], $result);
-        self::assertCount(1, $harness->pauses);
+        self::assertSame([0.625], $harness->pauses);
         self::assertSame(2, $harness->http->requestCount());
     }
 
@@ -833,6 +837,7 @@ final class TransportCoreTest extends TestCase
     public function testCORE_127_exhausted_retries_raise_last_error_after_max_retries_plus_one_requests(): void
     {
         $harness = new Harness(maxRetries: 2);
+        $harness->jitterFraction = 1.0;
         for ($i = 0; $i < 3; $i++) {
             $harness->http->raw(503, '{"status":"error","errors":"Still unavailable"}');
         }
@@ -842,7 +847,7 @@ final class TransportCoreTest extends TestCase
             self::fail('Expected ServerError');
         } catch (ServerError $error) {
             self::assertSame('Still unavailable', $error->getMessage());
-            self::assertCount(2, $harness->pauses);
+            self::assertSame([0.625, 1.25], $harness->pauses);
             self::assertSame(3, $harness->http->requestCount());
         }
     }
@@ -850,6 +855,7 @@ final class TransportCoreTest extends TestCase
     public function testCORE_128_exhausted_retries_wrap_last_network_error(): void
     {
         $harness = new Harness(maxRetries: 2);
+        $harness->jitterFraction = 1.0;
         $causes = [
             new RuntimeException('timeout 1'),
             new RuntimeException('timeout 2'),
@@ -865,7 +871,7 @@ final class TransportCoreTest extends TestCase
         } catch (ConnectionError $error) {
             self::assertSame($causes[2], $error->getPrevious());
             self::assertSame('read timeout: timeout 3', $error->getMessage());
-            self::assertCount(2, $harness->pauses);
+            self::assertSame([0.625, 1.25], $harness->pauses);
             self::assertSame(3, $harness->http->requestCount());
         }
     }
@@ -888,6 +894,7 @@ final class TransportCoreTest extends TestCase
     public function testCORE_130_timeout_is_wrapped_as_connection_error_with_cause(): void
     {
         $harness = new Harness(maxRetries: 2);
+        $harness->jitterFraction = 1.0;
         $causes = [];
         for ($i = 0; $i < 3; $i++) {
             $cause = new RuntimeException('connection timeout');
@@ -900,8 +907,72 @@ final class TransportCoreTest extends TestCase
             self::fail('Expected ConnectionError');
         } catch (ConnectionError $error) {
             self::assertSame($causes[2], $error->getPrevious());
-            self::assertCount(2, $harness->pauses);
+            self::assertSame([0.625, 1.25], $harness->pauses);
             self::assertSame(3, $harness->http->requestCount());
+        }
+    }
+
+    public function testExhausted429RetriesRaiseLastError(): void
+    {
+        $http = new ScriptedHttpClient();
+        $http->raw(429, '{"message":"first rate limit"}');
+        $http->raw(429, '{"message":"second rate limit"}');
+        $http->raw(429, '{"message":"last rate limit"}');
+        $client = new TestClient('tok', maxRetries: 2, http: $http);
+
+        try {
+            $client->contacts->list();
+            self::fail('Expected RateLimitError');
+        } catch (RateLimitError $error) {
+            self::assertSame(429, $error->status);
+            self::assertSame('last rate limit', $error->getMessage());
+            self::assertSame([1.0, 2.0], $client->pauses);
+            self::assertSame(3, $http->requestCount());
+        }
+    }
+
+    public function testPatchAndDeleteDoNotRetry503Or504(): void
+    {
+        foreach ([503, 504] as $status) {
+            $http = new ScriptedHttpClient();
+            for ($i = 0; $i < 3; $i++) {
+                $http->raw($status, '{"status":"error","errors":"Unavailable"}');
+            }
+            $client = new TestClient('tok', maxRetries: 2, http: $http);
+
+            try {
+                $client->conversations->update(7, state: 'closed');
+                self::fail('Expected ServerError for PATCH ' . $status);
+            } catch (ServerError $error) {
+                self::assertSame($status, $error->status);
+                self::assertSame('Unavailable', $error->getMessage());
+            }
+            self::assertSame([], $client->pauses);
+            self::assertSame(1, $http->requestCount());
+            $request = $http->lastRequest();
+            self::assertSame('PATCH', $request->method);
+            self::assertSame('https://api.getgist.com/conversations/7', $request->url);
+            self::assertSame('{"state":"closed"}', $request->body);
+
+            $http = new ScriptedHttpClient();
+            for ($i = 0; $i < 3; $i++) {
+                $http->raw($status, '{"status":"error","errors":"Unavailable"}');
+            }
+            $client = new TestClient('tok', maxRetries: 2, http: $http);
+
+            try {
+                $client->tags->delete(3);
+                self::fail('Expected ServerError for DELETE ' . $status);
+            } catch (ServerError $error) {
+                self::assertSame($status, $error->status);
+                self::assertSame('Unavailable', $error->getMessage());
+            }
+            self::assertSame([], $client->pauses);
+            self::assertSame(1, $http->requestCount());
+            $request = $http->lastRequest();
+            self::assertSame('DELETE', $request->method);
+            self::assertSame('https://api.getgist.com/tags/3', $request->url);
+            self::assertNull($request->body);
         }
     }
 }
