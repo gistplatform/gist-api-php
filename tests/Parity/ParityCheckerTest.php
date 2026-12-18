@@ -1,0 +1,715 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Gist\Api\Tests\Parity;
+
+use Gist\Api\Parity\Contract;
+use Gist\Api\Parity\Manifest;
+use PHPUnit\Framework\TestCase;
+use RecursiveDirectoryIterator;
+use RecursiveIteratorIterator;
+
+require_once dirname(__DIR__, 2) . '/scripts/parity/Contract.php';
+require_once dirname(__DIR__, 2) . '/scripts/parity/Manifest.php';
+
+final class ParityCheckerTest extends TestCase
+{
+    private string $tempDir;
+
+    protected function setUp(): void
+    {
+        $this->tempDir = sys_get_temp_dir() . '/gist-parity-test-' . bin2hex(random_bytes(8));
+        mkdir($this->tempDir, 0777, true);
+    }
+
+    protected function tearDown(): void
+    {
+        $this->removeDirectory($this->tempDir);
+    }
+
+    public function testCheckedManifestCoversContractWithinRepository(): void
+    {
+        $manifest = Manifest::parseFile(dirname(__DIR__, 2) . '/scripts/parity/manifest.json');
+
+        self::assertCount(130, $manifest['operations']);
+        self::assertCount(442, $manifest['cases']);
+        self::assertSame(
+            array_merge(
+                array_map(static fn (int $number): string => sprintf('CORE-%03d', $number), range(1, 132)),
+                array_map(static fn (int $number): string => sprintf('RES-%03d', $number), range(1, 310))
+            ),
+            $manifest['cases']
+        );
+        self::assertMatchesRegularExpression('/^[0-9a-f]{64}$/', (string) $manifest['contract_sha256']);
+
+        $contractPath = dirname(__DIR__, 3) . '/docs/sdk/contract.md';
+        if (is_file($contractPath)) {
+            $contract = Contract::parseFile($contractPath);
+            self::assertSame($contract['operations'], $manifest['operations']);
+            self::assertSame($contract['cases'], $manifest['cases']);
+            self::assertSame($contract['sha256'], $manifest['contract_sha256']);
+        }
+    }
+
+    public function testPassingFixtureWithStaticPublicCallReferences(): void
+    {
+        $fixture = $this->createFixture([
+            'operations' => [
+                'client.token_info',
+                'contacts.list',
+                'contacts.find_by',
+                'subscription_types.subscribe',
+                'ecommerce.stores.list',
+                'contact_notes.list',
+            ],
+            'cases' => ['CORE-001', 'RES-001', 'RES-002', 'RES-003', 'RES-004', 'RES-005'],
+            'tests' => [
+                [
+                    'name' => 'testCORE_001_token_info',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->tokenInfo();",
+                ],
+                [
+                    'name' => 'testRES_001_contacts_list',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->contacts->list();",
+                ],
+                [
+                    'name' => 'testRES_002_contacts_find_by',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->contacts->findBy('a@example.com');",
+                ],
+                [
+                    'name' => 'testRES_003_subscription_subscribe',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->subscriptionTypes->subscribe(5);",
+                ],
+                [
+                    'name' => 'testRES_004_ecommerce_stores_list',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->ecommerce->stores->list();",
+                ],
+                [
+                    'name' => 'testRES_005_contact_notes_list',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$notes = \$client->contactNotes;\n\$notes->list();",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($fixture);
+
+        self::assertSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString(
+            'Parity check passed: 6/6 operations callable, 6/6 operations covered (callable and exercised), 6/6 cases covered.',
+            $stdout
+        );
+        self::assertStringContainsString(
+            'Gaps: 0 missing callable operations, 0 untested callable operations, 0 missing cases, 0 stale test IDs, 0 manifest drift issues, 0 operation mapping errors.',
+            $stdout
+        );
+    }
+
+    public function testExplicitMappingToActualExecutedMethodNameCoversOperation(): void
+    {
+        $fixture = $this->createFixture([
+            'operations' => ['client.token_info', 'contacts.list'],
+            'cases' => ['CORE-001', 'RES-001'],
+            'operation_tests' => ['contacts.list' => ['Gist\\Api\\Tests\\FixtureTest::testRES_001_mapped']],
+            'tests' => [
+                [
+                    'name' => 'testCORE_001_token_info',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->tokenInfo();",
+                ],
+                ['name' => 'testRES_001_mapped', 'code' => '$value = 1;'],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($fixture);
+
+        self::assertSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString(
+            'Parity check passed: 2/2 operations callable, 2/2 operations covered (callable and exercised), 2/2 cases covered.',
+            $stdout
+        );
+    }
+
+    public function testSkippedAndFailedTestsDoNotSatisfyCasesOrOperations(): void
+    {
+        $fixture = $this->createFixture([
+            'operations' => ['contacts.list'],
+            'cases' => ['RES-001', 'RES-002'],
+            'tests' => [
+                [
+                    'name' => 'testRES_001_list_skipped',
+                    'skipped' => true,
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->contacts->list();",
+                ],
+                [
+                    'name' => 'testRES_002_list_failed',
+                    'failed' => true,
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->contacts->list();",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($fixture);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString(
+            'Parity check failed: 1/1 operations callable, 0/1 operations covered (callable and exercised), 0/2 cases covered.',
+            $stdout
+        );
+        self::assertStringContainsString('Untested callable operations (1):', $stdout);
+        self::assertStringContainsString("\n  contacts.list\n", $stdout);
+        self::assertStringContainsString('Missing executed cases (2):', $stdout);
+        self::assertStringContainsString("\n  RES-001\n", $stdout);
+        self::assertStringContainsString("\n  RES-002\n", $stdout);
+    }
+
+    public function testMissingCaseAbsentFromJunitReportFails(): void
+    {
+        $fixture = $this->createFixture([
+            'operations' => ['client.token_info'],
+            'cases' => ['CORE-001', 'CORE-002'],
+            'tests' => [
+                [
+                    'name' => 'testCORE_001_token_info',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->tokenInfo();",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($fixture);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString('Missing executed cases (1):', $stdout);
+        self::assertStringContainsString("\n  CORE-002\n", $stdout);
+    }
+
+    public function testMissingResourceAndMethodAreReportedNotClaimedAsCovered(): void
+    {
+        $fixture = $this->createFixture([
+            'operations' => ['client.token_info', 'contacts.list', 'contacts.find_by', 'companies.create'],
+            'cases' => ['CORE-001', 'RES-001', 'RES-002', 'RES-003'],
+            'callable' => ['client.token_info', 'contacts.list'],
+            'tests' => [
+                [
+                    'name' => 'testCORE_001_token_info',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->tokenInfo();",
+                ],
+                [
+                    'name' => 'testRES_001_contacts_list',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->contacts->list();",
+                ],
+                [
+                    'name' => 'testRES_002_contacts_find_by',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->contacts->findBy('a@example.com');",
+                ],
+                [
+                    'name' => 'testRES_003_companies_create',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->companies->create();",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($fixture);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString(
+            'Parity check failed: 2/4 operations callable, 2/4 operations covered (callable and exercised), 4/4 cases covered.',
+            $stdout
+        );
+        self::assertStringContainsString('Missing callable operations (2):', $stdout);
+        self::assertStringContainsString(
+            'contacts.find_by: method Gist\Api\Resources\Contacts::findBy() is missing',
+            $stdout
+        );
+        self::assertStringContainsString(
+            'companies.create: Resource class Gist\Api\Resources\Companies is not available',
+            $stdout
+        );
+    }
+
+    public function testDeliberateMissingMappingLeavesOperationUntested(): void
+    {
+        $fixture = $this->createFixture([
+            'operations' => ['client.token_info', 'contacts.list'],
+            'cases' => ['CORE-001', 'RES-001'],
+            'tests' => [
+                [
+                    'name' => 'testCORE_001_token_info',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->tokenInfo();",
+                ],
+                [
+                    'name' => 'testRES_001_lists_nothing_else',
+                    'code' => '$value = 1;',
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($fixture);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString(
+            'Parity check failed: 2/2 operations callable, 1/2 operations covered (callable and exercised), 2/2 cases covered.',
+            $stdout
+        );
+        self::assertStringContainsString('Untested callable operations (1):', $stdout);
+        self::assertStringContainsString("\n  contacts.list\n", $stdout);
+    }
+
+    public function testStaleTestIdInJunitFails(): void
+    {
+        $fixture = $this->createFixture([
+            'operations' => ['client.token_info'],
+            'cases' => ['CORE-001'],
+            'tests' => [
+                [
+                    'name' => 'testCORE_001_token_info',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->tokenInfo();",
+                ],
+                ['name' => 'testCORE_999_stale_case', 'code' => '$value = 1;'],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($fixture);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString('Stale test IDs (1):', $stdout);
+        self::assertStringContainsString('CORE-999: testCORE_999_stale_case', $stdout);
+    }
+
+    public function testExplicitMappingToSkippedAndUnknownTargetsFailsWithoutCoverage(): void
+    {
+        $fixture = $this->createFixture([
+            'operations' => ['client.token_info', 'contacts.list'],
+            'cases' => ['CORE-001', 'RES-001'],
+            'operation_tests' => [
+                'contacts.list' => ['FixtureTest::testRES_001_skipped'],
+                'contacts.ghost' => ['testCORE_001_token_info'],
+            ],
+            'tests' => [
+                [
+                    'name' => 'testCORE_001_token_info',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->tokenInfo();",
+                ],
+                ['name' => 'testRES_001_skipped', 'skipped' => true, 'code' => '$value = 1;'],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($fixture);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString('Operation mapping errors (2):', $stdout);
+        self::assertStringContainsString(
+            'operation_tests[contacts.list] references test "FixtureTest::testRES_001_skipped" that is not executed',
+            $stdout
+        );
+        self::assertStringContainsString('operation_tests maps unknown operation "contacts.ghost"', $stdout);
+        self::assertStringContainsString('Untested callable operations (1):', $stdout);
+        self::assertStringContainsString("\n  contacts.list\n", $stdout);
+        self::assertStringContainsString('Missing executed cases (1):', $stdout);
+        self::assertStringContainsString("\n  RES-001\n", $stdout);
+    }
+
+    public function testContractArgumentMatchesManifestAndDetectsStaleIdsAndHashDrift(): void
+    {
+        $matching = $this->createFixture([
+            'operations' => ['client.token_info'],
+            'cases' => ['CORE-001'],
+            'withContract' => true,
+            'tests' => [
+                [
+                    'name' => 'testCORE_001_token_info',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->tokenInfo();",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($matching);
+        self::assertSame(0, $exit, $stdout . $stderr);
+
+        $stale = $this->createFixture([
+            'operations' => ['client.token_info'],
+            'cases' => ['CORE-001', 'CORE-002'],
+            'contract_cases' => ['CORE-001'],
+            'withContract' => true,
+            'tests' => [
+                [
+                    'name' => 'testCORE_001_token_info',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->tokenInfo();",
+                ],
+                ['name' => 'testCORE_002_stale', 'code' => '$value = 1;'],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($stale);
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString('Manifest drift (1):', $stdout);
+        self::assertStringContainsString('Stale manifest case IDs not in contract: CORE-002', $stdout);
+
+        $driftedHash = $this->createFixture([
+            'operations' => ['client.token_info'],
+            'cases' => ['CORE-001'],
+            'withContract' => true,
+            'hash' => '0000000000000000000000000000000000000000000000000000000000000000',
+            'tests' => [
+                [
+                    'name' => 'testCORE_001_token_info',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->tokenInfo();",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($driftedHash);
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString('Manifest contract_sha256 is stale; regenerate it from the contract', $stdout);
+    }
+
+    public function testInvalidAndMissingJunitReportsFailClearly(): void
+    {
+        $fixture = $this->createFixture([
+            'operations' => ['client.token_info'],
+            'cases' => ['CORE-001'],
+            'tests' => [
+                [
+                    'name' => 'testCORE_001_token_info',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->tokenInfo();",
+                ],
+            ],
+        ]);
+
+        file_put_contents($fixture['junit'], '<testsuites>');
+        [$exit, $stdout, $stderr] = $this->runParity($fixture);
+        self::assertNotSame(0, $exit);
+        self::assertStringContainsString('JUnit report is not valid XML', $stderr);
+
+        unlink($fixture['junit']);
+        [$exit, $stdout, $stderr] = $this->runParity($fixture);
+        self::assertNotSame(0, $exit);
+        self::assertStringContainsString('JUnit report not found:', $stderr);
+    }
+
+    /**
+     * @param array{
+     *     operations: list<string>,
+     *     cases: list<string>,
+     *     callable?: list<string>,
+     *     tests?: list<array{name: string, code?: string, skipped?: bool, failed?: bool, assertions?: int}>,
+     *     operation_tests?: array<string, list<string>|string>,
+     *     withContract?: bool,
+     *     contract_operations?: list<string>,
+     *     contract_cases?: list<string>,
+     *     hash?: string
+     * } $options
+     * @return array{root: string, manifest: string, junit: string, contract: ?string}
+     */
+    private function createFixture(array $options): array
+    {
+        $root = $this->tempDir . '/fixture-' . bin2hex(random_bytes(4));
+        mkdir($root, 0777, true);
+        $callable = $options['callable'] ?? $options['operations'];
+        $tests = $options['tests'] ?? [];
+
+        $contractPath = null;
+        $hash = $options['hash'] ?? null;
+        if (($options['withContract'] ?? false) === true) {
+            $contractOperations = $options['contract_operations'] ?? $options['operations'];
+            $contractCases = $options['contract_cases'] ?? $options['cases'];
+            $contractContents = $this->contractMarkdown($contractOperations, $contractCases);
+            $contractPath = $root . '/contract.md';
+            file_put_contents($contractPath, $contractContents);
+            if ($hash === null) {
+                $hash = hash('sha256', $contractContents);
+            }
+        }
+
+        $this->writeSource($root, $options['operations'], $callable);
+        $sourcePath = $root . '/tests/FixtureTest.php';
+        mkdir($root . '/tests', 0777, true);
+        file_put_contents($sourcePath, $this->testSource($tests));
+        $junitPath = $root . '/build/junit.xml';
+        mkdir(dirname($junitPath), 0777, true);
+        file_put_contents($junitPath, $this->junitXml($tests, $sourcePath));
+
+        $manifestPath = $root . '/manifest.json';
+        $operationTests = $options['operation_tests'] ?? [];
+        $manifest = [
+            'contract_sha256' => $hash,
+            'operations' => $options['operations'],
+            'cases' => $options['cases'],
+            'operation_tests' => (object) $operationTests,
+        ];
+        file_put_contents($manifestPath, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+
+        return [
+            'root' => $root,
+            'manifest' => $manifestPath,
+            'junit' => $junitPath,
+            'contract' => $contractPath,
+        ];
+    }
+
+    /**
+     * @param list<string> $operations
+     * @param list<string> $cases
+     */
+    private function contractMarkdown(array $operations, array $cases): string
+    {
+        $lines = [
+            '# Fixture contract',
+            '',
+            '## Operation inventory',
+            '',
+            '| Operation | Verb |',
+            '| --- | --- |',
+        ];
+        foreach ($operations as $operation) {
+            $lines[] = '| ' . $operation . ' | GET |';
+        }
+        $lines[] = '';
+        $lines[] = '## Named behavioural cases';
+        $lines[] = '';
+        $lines[] = '### Shared client cases';
+        $lines[] = '';
+        $lines[] = '| Case ID | Behaviour |';
+        $lines[] = '| --- | --- |';
+        foreach ($cases as $caseId) {
+            $lines[] = '| ' . $caseId . ' | fixture |';
+        }
+        $lines[] = '';
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * @param list<string> $operations
+     * @param list<string> $callable
+     */
+    private function writeSource(string $root, array $operations, array $callable): void
+    {
+        $clientMethods = [];
+        $rootClasses = [];
+        $rootMethods = [];
+        $ecommerceClasses = [];
+        $ecommerceMethods = [];
+        $callableLookup = array_fill_keys($callable, true);
+
+        foreach ($operations as $operation) {
+            $parts = explode('.', $operation);
+            if (count($parts) === 2 && $parts[0] === 'client') {
+                if (isset($callableLookup[$operation])) {
+                    $clientMethods[$this->camel($parts[1])] = true;
+                }
+                continue;
+            }
+            if (count($parts) === 2) {
+                $reader = $this->camel($parts[0]);
+                $class = $this->pascal($parts[0]);
+                $rootClasses[$reader] = $class;
+                if (isset($callableLookup[$operation])) {
+                    $rootMethods[$class][$this->camel($parts[1])] = true;
+                    $rootMethods[$class]['__exists'] = true;
+                }
+                continue;
+            }
+            if (count($parts) === 3 && $parts[0] === 'ecommerce') {
+                $reader = $this->camel($parts[1]);
+                $class = $this->pascal($parts[1]);
+                $ecommerceClasses[$reader] = $class;
+                if (isset($callableLookup[$operation])) {
+                    $ecommerceMethods[$class][$this->camel($parts[2])] = true;
+                    $ecommerceMethods[$class]['__exists'] = true;
+                }
+            }
+        }
+
+        foreach ($rootMethods as $class => $methods) {
+            unset($methods['__exists']);
+            $this->writeResourceClass(
+                $root . '/src/Resources/' . $class . '.php',
+                'Gist\\Api\\Resources',
+                $class,
+                array_keys($methods)
+            );
+        }
+        if ($ecommerceClasses !== []) {
+            foreach ($ecommerceMethods as $class => $methods) {
+                unset($methods['__exists']);
+                $this->writeResourceClass(
+                    $root . '/src/Resources/Ecommerce/' . $class . '.php',
+                    'Gist\\Api\\Resources\\Ecommerce',
+                    $class,
+                    array_keys($methods)
+                );
+            }
+            $arms = [];
+            foreach ($ecommerceClasses as $reader => $class) {
+                if (isset($ecommerceMethods[$class]) && $ecommerceMethods[$class] !== []) {
+                    $arms[] = "            '" . $reader . "' => new \\Gist\\Api\\Resources\\Ecommerce\\" . $class . '(),';
+                } else {
+                    $arms[] = "            '" . $reader . "' => throw new \\LogicException('Resource class Gist\\\\Api\\\\Resources\\\\Ecommerce\\\\" . $class . " is not available'),";
+                }
+            }
+            $content = "<?php\n\ndeclare(strict_types=1);\n\nnamespace Gist\\Api\\Resources;\n\nfinal class Ecommerce\n{\n"
+                . "    public function __get(string \$name): mixed\n    {\n        return match (\$name) {\n"
+                . implode("\n", $arms) . "\n"
+                . "            default => throw new \\Error('Undefined property: ' . \$name),\n"
+                . "        };\n    }\n}\n";
+            if (!is_dir($root . '/src/Resources')) {
+                mkdir($root . '/src/Resources', 0777, true);
+            }
+            file_put_contents($root . '/src/Resources/Ecommerce.php', $content);
+        }
+
+        $clientArms = [];
+        if ($rootClasses !== []) {
+            foreach ($rootClasses as $reader => $class) {
+                if (isset($rootMethods[$class]) && $rootMethods[$class] !== []) {
+                    $clientArms[] = "            '" . $reader . "' => new \\Gist\\Api\\Resources\\" . $class . '(),';
+                } else {
+                    $clientArms[] = "            '" . $reader . "' => throw new \\LogicException('Resource class Gist\\\\Api\\\\Resources\\\\" . $class . " is not available'),";
+                }
+            }
+        }
+        if ($ecommerceClasses !== []) {
+            $clientArms[] = "            'ecommerce' => new \\Gist\\Api\\Resources\\Ecommerce(),";
+        }
+        $clientCode = "<?php\n\ndeclare(strict_types=1);\n\nnamespace Gist\\Api;\n\nfinal class Client\n{\n"
+            . "    public function __construct(string \$accessToken = 'tok')\n    {\n    }\n";
+        if (isset($clientMethods['tokenInfo'])) {
+            $clientCode .= "\n    public function tokenInfo(): mixed\n    {\n        return [];\n    }\n";
+        }
+        if ($clientArms !== []) {
+            $clientCode .= "\n    public function __get(string \$name): mixed\n    {\n        return match (\$name) {\n"
+                . implode("\n", $clientArms) . "\n"
+                . "            default => throw new \\Error('Undefined property: ' . \$name),\n"
+                . "        };\n    }\n";
+        }
+        $clientCode .= "}\n";
+        if (!is_dir($root . '/src')) {
+            mkdir($root . '/src', 0777, true);
+        }
+        file_put_contents($root . '/src/Client.php', $clientCode);
+    }
+
+    /**
+     * @param list<string> $methods
+     */
+    private function writeResourceClass(string $path, string $namespace, string $class, array $methods): void
+    {
+        $code = "<?php\n\ndeclare(strict_types=1);\n\nnamespace " . $namespace . ";\n\nfinal class " . $class . "\n{\n";
+        foreach ($methods as $method) {
+            $code .= "\n    public function " . $method . "(): mixed\n    {\n        return null;\n    }\n";
+        }
+        $code .= "}\n";
+        if (!is_dir(dirname($path))) {
+            mkdir(dirname($path), 0777, true);
+        }
+        file_put_contents($path, $code);
+    }
+
+    /**
+     * @param list<array{name: string, code?: string, skipped?: bool, failed?: bool, assertions?: int}> $tests
+     */
+    private function testSource(array $tests): string
+    {
+        $code = "<?php\n\ndeclare(strict_types=1);\n\nnamespace Gist\\Api\\Tests;\n\nfinal class FixtureTest\n{\n";
+        foreach ($tests as $test) {
+            $body = $test['code'] ?? '';
+            $code .= "\n    public function " . $test['name'] . "(): void\n    {\n        " . str_replace("\n", "\n        ", $body) . "\n    }\n";
+        }
+        $code .= "}\n";
+
+        return $code;
+    }
+
+    /**
+     * @param list<array{name: string, code?: string, skipped?: bool, failed?: bool, assertions?: int}> $tests
+     */
+    private function junitXml(array $tests, string $file): string
+    {
+        $xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites><testsuite name=\"Fixture\" tests=\""
+            . count($tests) . "\">\n";
+        foreach ($tests as $test) {
+            $attributes = sprintf(
+                'name="%s" class="Gist\\Api\\Tests\\FixtureTest" file="%s" assertions="%d"',
+                $this->xml($test['name']),
+                $this->xml($file),
+                $test['assertions'] ?? 1
+            );
+            if (($test['skipped'] ?? false) === true) {
+                $xml .= '  <testcase ' . $attributes . '><skipped/></testcase>' . "\n";
+            } elseif (($test['failed'] ?? false) === true) {
+                $xml .= '  <testcase ' . $attributes . '><failure message="failed">failed</failure></testcase>' . "\n";
+            } else {
+                $xml .= '  <testcase ' . $attributes . '/>' . "\n";
+            }
+        }
+        $xml .= "</testsuite></testsuites>\n";
+
+        return $xml;
+    }
+
+    private function xml(string $value): string
+    {
+        return htmlspecialchars($value, ENT_QUOTES | ENT_XML1, 'UTF-8');
+    }
+
+    /**
+     * @param array{root: string, manifest: string, junit: string, contract: ?string} $fixture
+     * @return array{0: int, 1: string, 2: string}
+     */
+    private function runParity(array $fixture): array
+    {
+        $command = [
+            PHP_BINARY,
+            dirname(__DIR__, 2) . '/scripts/parity.php',
+            '--root=' . $fixture['root'],
+            '--manifest=' . $fixture['manifest'],
+            '--junit=' . $fixture['junit'],
+        ];
+        if ($fixture['contract'] !== null) {
+            $command[] = $fixture['contract'];
+        }
+        $pipes = [];
+        $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        self::assertIsResource($process);
+        fclose($pipes[0]);
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $exit = proc_close($process);
+
+        return [$exit, $stdout === false ? '' : $stdout, $stderr === false ? '' : $stderr];
+    }
+
+    private function camel(string $snake): string
+    {
+        $parts = explode('_', $snake);
+        $first = array_shift($parts);
+
+        return $first . implode('', array_map(static fn (string $part): string => ucfirst($part), $parts));
+    }
+
+    private function pascal(string $snake): string
+    {
+        return str_replace(' ', '', ucwords(str_replace('_', ' ', $snake)));
+    }
+
+    private function removeDirectory(string $directory): void
+    {
+        if (!is_dir($directory)) {
+            return;
+        }
+        $items = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($directory, \FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::CHILD_FIRST
+        );
+        foreach ($items as $item) {
+            if ($item->isDir()) {
+                rmdir($item->getPathname());
+            } else {
+                unlink($item->getPathname());
+            }
+        }
+        rmdir($directory);
+    }
+}
