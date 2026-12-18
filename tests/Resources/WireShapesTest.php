@@ -1,0 +1,509 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Gist\Api\Tests\Resources;
+
+use Gist\Api\Internal\HttpRequest;
+use Gist\Api\Page;
+use Gist\Api\ServerError;
+use Gist\Api\Tests\Support\TestClient;
+use Gist\Api\UnprocessableEntityError;
+use InvalidArgumentException;
+use PHPUnit\Framework\TestCase;
+use TypeError;
+
+final class WireShapesTest extends TestCase
+{
+    public function testTranslationMapsEncodeEmptyTranslationsAndLocaleObjectsAsJsonObjects(): void
+    {
+        $operations = [
+            'articles.create' => [
+                fn (TestClient $c, array $attrs) => $c->articles->create($attrs),
+                'POST',
+                'https://api.getgist.com/articles',
+                'article',
+                201,
+            ],
+            'articles.update' => [
+                fn (TestClient $c, array $attrs) => $c->articles->update('how-to', $attrs),
+                'PATCH',
+                'https://api.getgist.com/articles/how-to',
+                'article',
+                200,
+            ],
+            'collections.create' => [
+                fn (TestClient $c, array $attrs) => $c->collections->create($attrs),
+                'POST',
+                'https://api.getgist.com/collections',
+                'collection',
+                201,
+            ],
+            'collections.update' => [
+                fn (TestClient $c, array $attrs) => $c->collections->update('getting-started', $attrs),
+                'PATCH',
+                'https://api.getgist.com/collections/getting-started',
+                'collection',
+                200,
+            ],
+            'news_items.create' => [
+                fn (TestClient $c, array $attrs) => $c->newsItems->create(7, $attrs),
+                'POST',
+                'https://api.getgist.com/news_centers/7/news_items',
+                'news_item',
+                201,
+            ],
+            'news_items.update' => [
+                fn (TestClient $c, array $attrs) => $c->newsItems->update(7, 11, $attrs),
+                'PATCH',
+                'https://api.getgist.com/news_centers/7/news_items/11',
+                'news_item',
+                200,
+            ],
+        ];
+        $payloads = [
+            'empty translations' => [[], '{"translations":{}}'],
+            'empty locale object' => [['en' => []], '{"translations":{"en":{}}}'],
+        ];
+
+        foreach ($operations as $label => [$call, $method, $url, $envelope, $status]) {
+            foreach ($payloads as $payloadLabel => [$translations, $expectedBody]) {
+                $client = new TestClient();
+                $client->http->json($status, [$envelope => ['id' => 1]]);
+                $attrs = ['translations' => $translations];
+
+                $result = $call($client, $attrs);
+
+                $context = $label . ' ' . $payloadLabel;
+                self::assertSame(['id' => 1], $result, $context);
+                $this->assertSingleRequest($client, $method, $url, $expectedBody);
+                self::assertSame($translations, $attrs['translations'], $context . ' mutated input');
+            }
+        }
+    }
+
+    public function testNewsItemWritePreservesLocaleDeletionEmptyLabelsAndFalseNullFields(): void
+    {
+        $client = new TestClient();
+        $client->http->json(200, ['news_item' => ['id' => 11]]);
+        $attrs = [
+            'translations' => ['fr' => null],
+            'labels' => [],
+            'is_pinned' => false,
+            'send_as_post' => false,
+            'reactions_enabled' => false,
+            'deliver_silently' => false,
+            'scheduled_at' => null,
+            'expiration_at' => null,
+            'cover_image_url' => null,
+        ];
+        $original = $attrs;
+
+        $result = $client->newsItems->update(7, 11, $attrs);
+
+        self::assertSame(['id' => 11], $result);
+        $expectedBody = '{"translations":{"fr":null},"labels":[],"is_pinned":false,'
+            . '"send_as_post":false,"reactions_enabled":false,"deliver_silently":false,'
+            . '"scheduled_at":null,"expiration_at":null,"cover_image_url":null}';
+        $this->assertSingleRequest(
+            $client,
+            'PATCH',
+            'https://api.getgist.com/news_centers/7/news_items/11',
+            $expectedBody,
+        );
+        self::assertSame($original, $attrs);
+    }
+
+    public function testConversationWritesEncodeEmptyMapsForceNullAssigneeAndKeepCallerInput(): void
+    {
+        $operations = [
+            'create' => [
+                fn (TestClient $c, array $attrs) => $c->conversations->create($attrs),
+                'POST',
+                'https://api.getgist.com/conversations',
+                'conversation',
+                201,
+                '{"from":{},"custom_properties":{},"assignee_id":3}',
+            ],
+            'update' => [
+                fn (TestClient $c, array $attrs) => $c->conversations->update(5, $attrs),
+                'PATCH',
+                'https://api.getgist.com/conversations/5',
+                'conversation',
+                200,
+                '{"from":{},"custom_properties":{},"assignee_id":3}',
+            ],
+            'reply' => [
+                fn (TestClient $c, array $attrs) => $c->conversations->reply(5, $attrs),
+                'POST',
+                'https://api.getgist.com/conversations/5/messages',
+                'message',
+                201,
+                '{"from":{},"custom_properties":{},"assignee_id":3}',
+            ],
+            'assign' => [
+                fn (TestClient $c, array $attrs) => $c->conversations->assign(5, $attrs),
+                'PATCH',
+                'https://api.getgist.com/conversations/5/assign',
+                'conversation',
+                200,
+                '{"from":{},"custom_properties":{},"assignee_id":3}',
+            ],
+            'unassign' => [
+                fn (TestClient $c, array $attrs) => $c->conversations->unassign(5, $attrs),
+                'PATCH',
+                'https://api.getgist.com/conversations/5/assign',
+                'conversation',
+                200,
+                '{"from":{},"custom_properties":{},"assignee_id":null}',
+            ],
+        ];
+
+        foreach ($operations as $label => [$call, $method, $url, $envelope, $status, $expectedBody]) {
+            $client = new TestClient();
+            $client->http->json($status, [$envelope => ['id' => 5]]);
+            $attrs = ['from' => [], 'custom_properties' => [], 'assignee_id' => 3];
+            $original = $attrs;
+
+            $result = $call($client, $attrs);
+
+            self::assertSame(['id' => 5], $result, $label);
+            $this->assertSingleRequest($client, $method, $url, $expectedBody);
+            self::assertSame($original, $attrs, $label . ' mutated input');
+        }
+    }
+
+    public function testUploadRetryOn429ReusesExactMultipartBytesAndLeavesCallerStreamOpen(): void
+    {
+        $bytes = "\x89PNG\r\n\x1A\n\x00\xFF";
+        $stream = fopen('php://memory', 'r+b');
+        self::assertIsResource($stream);
+        fwrite($stream, $bytes);
+        rewind($stream);
+        try {
+            $client = new TestClient();
+            $client->http->json(429, ['message' => 'Slow down']);
+            $client->http->json(201, [
+                'asset' => [
+                    'url' => 'https://cdn.getgist.com/a.png',
+                    'content_type' => 'image/png',
+                    'size' => strlen($bytes),
+                ],
+            ]);
+
+            $result = $client->assets->upload($stream, filename: 'avatar.png', contentType: 'image/png');
+
+            self::assertSame(
+                ['url' => 'https://cdn.getgist.com/a.png', 'content_type' => 'image/png', 'size' => strlen($bytes)],
+                $result,
+            );
+            self::assertSame(2, $client->http->requestCount());
+            self::assertSame([1.0], $client->pauses);
+
+            [$first, $second] = $client->http->requests();
+            self::assertSame('POST', $first->method);
+            self::assertSame('https://api.getgist.com/assets', $first->url);
+            self::assertSame('POST', $second->method);
+            self::assertSame('https://api.getgist.com/assets', $second->url);
+            self::assertSame($first->body, $second->body);
+            self::assertSame($first->headers['Content-Type'] ?? null, $second->headers['Content-Type'] ?? null);
+            self::assertSame($first->headers['Content-Length'] ?? null, $second->headers['Content-Length'] ?? null);
+
+            $contentType = $first->headers['Content-Type'] ?? null;
+            self::assertIsString($contentType);
+            self::assertSame(
+                1,
+                preg_match('/^multipart\/form-data; boundary=(GistAPI-[0-9a-f]{32})$/', $contentType, $matches),
+            );
+            $boundary = $matches[1];
+            $expectedBody = "--{$boundary}\r\n"
+                . "Content-Disposition: form-data; name=\"file\"; filename=\"avatar.png\"\r\n"
+                . "Content-Type: image/png\r\n\r\n"
+                . $bytes
+                . "\r\n--{$boundary}--\r\n";
+            self::assertSame($expectedBody, $first->body);
+            self::assertSame($expectedBody, $second->body);
+            self::assertSame((string) strlen($expectedBody), $first->headers['Content-Length'] ?? null);
+            self::assertSame((string) strlen($expectedBody), $second->headers['Content-Length'] ?? null);
+
+            self::assertTrue(is_resource($stream));
+            self::assertSame(strlen($bytes), ftell($stream));
+        } finally {
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
+        }
+    }
+
+    public function testUploadRejectsWriteOnlyStreamBeforeIo(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'gist-write-only-');
+        self::assertIsString($path);
+        $stream = fopen($path, 'wb');
+        self::assertIsResource($stream);
+        try {
+            $client = new TestClient();
+            try {
+                $client->assets->upload($stream);
+                self::fail('Expected InvalidArgumentException');
+            } catch (InvalidArgumentException $exception) {
+                self::assertSame('file must be readable', $exception->getMessage());
+            }
+            self::assertSame(0, $client->http->requestCount());
+            self::assertTrue(is_resource($stream));
+        } finally {
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
+            @unlink($path);
+        }
+    }
+
+    public function testKnownServer500DefectsRaiseServerErrorWithOneRequest(): void
+    {
+        $errorBody = ['errors' => [['code' => 'internal_server_error', 'message' => 'Internal server error']]];
+        $cases = [
+            'teammates.find' => [
+                fn (TestClient $c) => $c->teammates->find(99),
+                'GET',
+                'https://api.getgist.com/teammates/99',
+                null,
+            ],
+            'teammates.findBy' => [
+                fn (TestClient $c) => $c->teammates->findBy(email: 'missing@example.com'),
+                'GET',
+                'https://api.getgist.com/teammates?email=missing%40example.com',
+                null,
+            ],
+            'articles.list collection_id' => [
+                fn (TestClient $c) => $c->articles->list(['collection_id' => 'guides']),
+                'GET',
+                'https://api.getgist.com/articles?collection_id=guides',
+                null,
+            ],
+            'collections.update' => [
+                fn (TestClient $c) => $c->collections->update('getting-started', translations: ['en' => ['name' => 'Updated']]),
+                'PATCH',
+                'https://api.getgist.com/collections/getting-started',
+                '{"translations":{"en":{"name":"Updated"}}}',
+            ],
+        ];
+
+        foreach ($cases as $label => [$call, $method, $url, $expectedBody]) {
+            $client = new TestClient();
+            $client->http->json(500, $errorBody);
+            try {
+                $call($client);
+                self::fail('Expected ServerError for ' . $label);
+            } catch (ServerError $error) {
+                self::assertSame(500, $error->status, $label);
+                self::assertSame('Internal server error', $error->getMessage(), $label);
+                self::assertSame('internal_server_error', $error->apiCode, $label);
+            }
+            $this->assertSingleRequest($client, $method, $url, $expectedBody);
+            self::assertSame([], $client->pauses, $label);
+        }
+    }
+
+    public function testContactLookupsTreatZeroAsPresentAndRejectBooleansBeforeIo(): void
+    {
+        $lookups = [
+            'findBy' => [
+                fn (TestClient $c, mixed $email, mixed $userId) => $c->contacts->findBy($email, $userId),
+                'GET',
+            ],
+            'deleteBy' => [
+                fn (TestClient $c, mixed $email, mixed $userId) => $c->contacts->deleteBy($email, $userId),
+                'DELETE',
+            ],
+        ];
+        $invalid = [
+            'email false' => [false, null, 'email must be a string'],
+            'email zero' => [0, null, 'email must be a string'],
+            'user_id false' => [null, false, 'user_id must be a string or integer'],
+        ];
+
+        foreach ($lookups as $label => [$call, $method]) {
+            $client = new TestClient();
+            $client->http->json(200, ['contact' => ['id' => 7, 'user_id' => '0']]);
+
+            self::assertSame(['id' => 7, 'user_id' => '0'], $call($client, null, 0), $label);
+            $this->assertSingleRequest($client, $method, 'https://api.getgist.com/contacts?user_id=0', null);
+
+            foreach ($invalid as $case => [$email, $userId, $message]) {
+                $invalidClient = new TestClient();
+                try {
+                    $call($invalidClient, $email, $userId);
+                    self::fail('Expected TypeError for ' . $label . ' ' . $case);
+                } catch (TypeError $exception) {
+                    self::assertSame($message, $exception->getMessage(), $label . ' ' . $case);
+                }
+                self::assertSame(0, $invalidClient->http->requestCount(), $label . ' ' . $case);
+            }
+        }
+    }
+
+    public function testEmptyAttributeWritesSendEmptyJsonObjectBodies(): void
+    {
+        $cases = [
+            'contacts.create' => [
+                fn (TestClient $c) => $c->contacts->create(),
+                'POST',
+                'https://api.getgist.com/contacts',
+                'contact',
+                201,
+            ],
+            'conversations.create' => [
+                fn (TestClient $c) => $c->conversations->create(),
+                'POST',
+                'https://api.getgist.com/conversations',
+                'conversation',
+                201,
+            ],
+            'conversations.update' => [
+                fn (TestClient $c) => $c->conversations->update(5),
+                'PATCH',
+                'https://api.getgist.com/conversations/5',
+                'conversation',
+                200,
+            ],
+            'articles.update' => [
+                fn (TestClient $c) => $c->articles->update('how-to'),
+                'PATCH',
+                'https://api.getgist.com/articles/how-to',
+                'article',
+                200,
+            ],
+            'collections.update' => [
+                fn (TestClient $c) => $c->collections->update('getting-started'),
+                'PATCH',
+                'https://api.getgist.com/collections/getting-started',
+                'collection',
+                200,
+            ],
+            'news_items.update' => [
+                fn (TestClient $c) => $c->newsItems->update(7, 11),
+                'PATCH',
+                'https://api.getgist.com/news_centers/7/news_items/11',
+                'news_item',
+                200,
+            ],
+        ];
+
+        foreach ($cases as $label => [$call, $method, $url, $envelope, $status]) {
+            $client = new TestClient();
+            $client->http->json($status, [$envelope => ['id' => 1]]);
+
+            self::assertSame(['id' => 1], $call($client), $label);
+            $this->assertSingleRequest($client, $method, $url, '{}');
+        }
+    }
+
+    public function testBatchCreateRejectsNullLocallyAndSendsEmptyListForServerValidation(): void
+    {
+        $client = new TestClient();
+        try {
+            $client->contacts->batchCreate(null);
+            self::fail('Expected TypeError');
+        } catch (TypeError $exception) {
+            self::assertSame('contacts must be an array', $exception->getMessage());
+        }
+        self::assertSame(0, $client->http->requestCount());
+
+        $client->http->json(422, [
+            'errors' => [['code' => 'validation_error', 'message' => 'Contacts must not be empty']],
+        ]);
+        $contacts = [];
+        try {
+            $client->contacts->batchCreate($contacts);
+            self::fail('Expected UnprocessableEntityError');
+        } catch (UnprocessableEntityError $exception) {
+            self::assertSame(422, $exception->status);
+            self::assertSame('Contacts must not be empty', $exception->getMessage());
+        }
+        self::assertSame([], $contacts);
+        $this->assertSingleRequest($client, 'POST', 'https://api.getgist.com/contacts/batch', '{"contacts":[]}');
+    }
+
+    public function testTagContactWritesRejectListShapedElementsBeforeIo(): void
+    {
+        foreach (['tagContacts', 'untagContacts'] as $method) {
+            foreach ([['a@x.com'], []] as $element) {
+                $client = new TestClient();
+                $attrs = ['name' => 'VIP', 'contacts' => [$element]];
+                $original = $attrs;
+                try {
+                    $client->tags->{$method}($attrs);
+                    self::fail('Expected InvalidArgumentException for ' . $method);
+                } catch (InvalidArgumentException $exception) {
+                    self::assertSame('each contact must be a map', $exception->getMessage());
+                }
+                self::assertSame(0, $client->http->requestCount());
+                self::assertSame($original, $attrs);
+            }
+        }
+    }
+
+    public function testArticleSearchNextPageUsesServerLinkAndDropsSearchTextPerPAGE08(): void
+    {
+        $client = new TestClient();
+        $client->http->json(200, [
+            'articles' => [['id' => 1, 'slug_id' => 'refund']],
+            'page' => ['next' => 'https://api.getgist.com/articles/search?page=2'],
+        ]);
+        $client->http->json(200, [
+            'articles' => [['id' => 2, 'slug_id' => 'refund-page-2']],
+            'page' => (object) [],
+        ]);
+
+        $page = $client->articles->search(['search_text' => 'refund', 'language' => 'en']);
+
+        self::assertTrue($page->hasNextPage());
+        self::assertSame(1, $client->http->requestCount());
+        self::assertSame(
+            'https://api.getgist.com/articles/search?search_text=refund&language=en',
+            $client->http->lastRequest()->url,
+        );
+
+        $next = $page->nextPage();
+
+        self::assertInstanceOf(Page::class, $next);
+        self::assertSame([['id' => 2, 'slug_id' => 'refund-page-2']], $next->toArray());
+        self::assertSame(2, $client->http->requestCount());
+        self::assertSame('GET', $client->http->lastRequest()->method);
+        self::assertSame('https://api.getgist.com/articles/search?page=2', $client->http->lastRequest()->url);
+
+        $client->http->json(200, [
+            'articles' => [['id' => 2, 'slug_id' => 'refund-page-2']],
+            'page' => (object) [],
+        ]);
+        $client->articles->search(['search_text' => 'refund', 'page' => 2]);
+        self::assertSame(3, $client->http->requestCount());
+        self::assertSame(
+            'https://api.getgist.com/articles/search?search_text=refund&page=2',
+            $client->http->lastRequest()->url,
+        );
+    }
+
+    private function assertSingleRequest(
+        TestClient $client,
+        string $method,
+        string $url,
+        ?string $body,
+    ): HttpRequest {
+        self::assertSame(1, $client->http->requestCount());
+        $request = $client->http->lastRequest();
+        self::assertSame($method, $request->method);
+        self::assertSame($url, $request->url);
+        self::assertSame($body, $request->body);
+        if ($body === null) {
+            self::assertArrayNotHasKey('Content-Type', $request->headers);
+            self::assertArrayNotHasKey('Content-Length', $request->headers);
+        } else {
+            self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+            self::assertSame((string) strlen($body), $request->headers['Content-Length'] ?? null);
+        }
+
+        return $request;
+    }
+}
