@@ -12,12 +12,13 @@ final class CurlHttpClient implements HttpClient
         35, 51, 53, 54, 58, 59, 60, 64, 66, 77, 82, 83, 90, 91,
     ];
 
-    public function send(HttpRequest $request): HttpResponse
+    public function send(#[\SensitiveParameter] HttpRequest $request): HttpResponse
     {
         $body = '';
         $responseHeaders = [];
         $lastActivity = null;
         $readStarted = false;
+        $uploadedBytes = 0.0;
         $failure = null;
         $handle = curl_init();
         if (!$handle instanceof CurlHandle) {
@@ -48,7 +49,7 @@ final class CurlHttpClient implements HttpClient
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_SSL_VERIFYPEER => true,
             CURLOPT_SSL_VERIFYHOST => 2,
-            CURLOPT_CONNECTTIMEOUT_MS => max(1, (int) ceil($request->openTimeout * 1000.0)),
+            CURLOPT_CONNECTTIMEOUT_MS => self::milliseconds($request->openTimeout),
             CURLOPT_NOSIGNAL => true,
             CURLOPT_FRESH_CONNECT => true,
             CURLOPT_FORBID_REUSE => true,
@@ -140,6 +141,11 @@ final class CurlHttpClient implements HttpClient
                     break;
                 }
                 if ($readStarted) {
+                    $uploaded = (float) curl_getinfo($handle, CURLINFO_SIZE_UPLOAD_T);
+                    if ($uploaded > $uploadedBytes) {
+                        $uploadedBytes = $uploaded;
+                        $lastActivity = $now;
+                    }
                     $elapsedRead = $now - $lastActivity;
                     if ($elapsedRead >= $request->readTimeout) {
                         $failure = new TransportFailure(
@@ -147,7 +153,7 @@ final class CurlHttpClient implements HttpClient
                             'read_timeout',
                             new \RuntimeException(sprintf(
                                 'Operation timed out after %d milliseconds with %d bytes received',
-                                (int) round($request->readTimeout * 1000.0),
+                                self::milliseconds($request->readTimeout),
                                 strlen($body),
                             )),
                         );
@@ -162,7 +168,7 @@ final class CurlHttpClient implements HttpClient
                             'connect_timeout',
                             new \RuntimeException(sprintf(
                                 'Connection timed out after %d milliseconds',
-                                (int) round($request->openTimeout * 1000.0),
+                                self::milliseconds($request->openTimeout),
                             )),
                         );
                         break;
@@ -215,6 +221,16 @@ final class CurlHttpClient implements HttpClient
         }
     }
 
+    private static function milliseconds(float $seconds): int
+    {
+        $milliseconds = $seconds * 1000.0;
+        if (!is_finite($milliseconds) || $milliseconds >= (float) PHP_INT_MAX) {
+            return PHP_INT_MAX;
+        }
+
+        return max(1, (int) ceil($milliseconds));
+    }
+
     private static function classifyCurlError(
         int $code,
         string $message,
@@ -228,15 +244,14 @@ final class CurlHttpClient implements HttpClient
         $isHostUnreachable = str_contains($lowerMessage, 'unreachable')
             || str_contains($lowerMessage, 'no route to host')
             || str_contains($lowerMessage, 'host is unreachable');
-        $looksTls = str_contains($lowerMessage, 'ssl')
-            || str_contains($lowerMessage, 'tls')
-            || str_contains($lowerMessage, 'certificate');
 
         if (in_array($code, self::TLS_ERROR_CODES, true)) {
             return TransportFailure::tls($cause, 'connect');
         }
-        if ($looksTls) {
-            return TransportFailure::tls($cause, $inRequestPhase ? 'request' : 'connect');
+        if (in_array($code, [CURLE_COULDNT_RESOLVE_HOST, CURLE_COULDNT_RESOLVE_PROXY, CURLE_COULDNT_CONNECT], true)) {
+            return $isHostUnreachable
+                ? TransportFailure::hostUnreachable($cause, 'connect')
+                : TransportFailure::connect($cause);
         }
         if ($code === CURLE_OPERATION_TIMEDOUT) {
             if ($inRequestPhase) {
@@ -245,10 +260,12 @@ final class CurlHttpClient implements HttpClient
 
             return TransportFailure::connectTimeout($cause);
         }
-        if (in_array($code, [CURLE_COULDNT_RESOLVE_HOST, CURLE_COULDNT_RESOLVE_PROXY, CURLE_COULDNT_CONNECT], true)) {
-            return $isHostUnreachable
-                ? TransportFailure::hostUnreachable($cause, 'connect')
-                : TransportFailure::connect($cause);
+
+        $looksTls = str_contains($lowerMessage, 'ssl')
+            || str_contains($lowerMessage, 'tls')
+            || str_contains($lowerMessage, 'certificate');
+        if ($looksTls) {
+            return TransportFailure::tls($cause, $inRequestPhase ? 'request' : 'connect');
         }
         if ($isHostUnreachable) {
             return TransportFailure::hostUnreachable($cause, $inRequestPhase ? 'request' : 'connect');

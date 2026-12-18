@@ -19,32 +19,44 @@ $writeState = static function () use (&$counter, &$requests, &$paths, $stateFile
     }
 };
 
-$readRequest = static function ($connection): string {
+$readHeaders = static function ($connection): array {
     stream_set_timeout($connection, 2);
     $data = '';
-    while (!str_contains($data, "\r\n\r\n")) {
-        $chunk = fread($connection, 4096);
+    while (($line = fgets($connection)) !== false) {
+        $data .= $line;
+        if ($line === "\r\n" || $line === "\n") {
+            break;
+        }
+    }
+    $length = 0;
+    if (preg_match('/Content-Length:\s*(\d+)/i', $data, $matches) === 1) {
+        $length = (int) $matches[1];
+    }
+
+    return [$data, $length];
+};
+
+$readRequest = static function ($connection) use ($readHeaders): string {
+    [$headers, $length] = $readHeaders($connection);
+    $body = '';
+    while (strlen($body) < $length) {
+        $chunk = fread($connection, min(4096, $length - strlen($body)));
         if ($chunk === '' || $chunk === false) {
             break;
         }
-        $data .= $chunk;
-    }
-    if (preg_match('/Content-Length:\s*(\d+)/i', $data, $matches) === 1) {
-        $length = (int) $matches[1];
-        $separator = strpos($data, "\r\n\r\n");
-        $bodyOffset = $separator === false ? strlen($data) : $separator + 4;
-        $have = strlen($data) - $bodyOffset;
-        while ($have < $length) {
-            $chunk = fread($connection, $length - $have);
-            if ($chunk === '' || $chunk === false) {
-                break;
-            }
-            $data .= $chunk;
-            $have += strlen($chunk);
-        }
+        $body .= $chunk;
     }
 
-    return $data;
+    return $headers . $body;
+};
+
+$pathFromHeaders = static function (string $raw): string {
+    $requestLine = strtok($raw, "\r\n");
+    if (is_string($requestLine) && preg_match('/^[A-Z]+\s+(\S+)/', $requestLine, $matches) === 1) {
+        return $matches[1];
+    }
+
+    return '/';
 };
 
 if ($mode === 'tls') {
@@ -108,15 +120,40 @@ while (true) {
         continue;
     }
 
-    $raw = $readRequest($connection);
-    $requestLine = strtok($raw, "\r\n");
-    $path = '/';
-    if (is_string($requestLine) && preg_match('/^[A-Z]+\s+(\S+)/', $requestLine, $matches) === 1) {
-        $path = $matches[1];
+    if ($mode === 'stall_upload') {
+        [$headers] = $readHeaders($connection);
+        if ($headers !== '') {
+            $requests[] = $headers;
+            $paths[] = $pathFromHeaders($headers);
+            $writeState();
+        }
+        sleep(5);
+        fclose($connection);
+        continue;
     }
-    $requests[] = $raw;
-    $paths[] = $path;
-    $writeState();
+
+    if ($mode === 'slow_upload') {
+        [$headers, $length] = $readHeaders($connection);
+        stream_set_chunk_size($connection, 262144);
+        $body = '';
+        while (strlen($body) < $length) {
+            $chunk = fread($connection, min(262144, $length - strlen($body)));
+            if ($chunk === '' || $chunk === false) {
+                break;
+            }
+            $body .= $chunk;
+            usleep(10_000);
+        }
+        $raw = $headers . $body;
+        $requests[] = $headers;
+        $paths[] = $pathFromHeaders($raw);
+        $writeState();
+    } else {
+        $raw = $readRequest($connection);
+        $requests[] = $raw;
+        $paths[] = $pathFromHeaders($raw);
+        $writeState();
+    }
 
     if ($mode === 'stall') {
         sleep(5);

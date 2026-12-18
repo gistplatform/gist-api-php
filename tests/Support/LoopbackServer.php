@@ -93,6 +93,16 @@ final class LoopbackServer
         return new self('tls', self::makeDirectory(), [$certificate, $privateKey]);
     }
 
+    public static function startSlowUpload(): self
+    {
+        return new self('slow_upload', self::makeDirectory(), []);
+    }
+
+    public static function startStallUpload(): self
+    {
+        return new self('stall_upload', self::makeDirectory(), []);
+    }
+
     public function url(string $scheme = 'http'): string
     {
         return sprintf('%s://127.0.0.1:%d', $scheme, $this->port);

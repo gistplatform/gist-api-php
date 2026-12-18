@@ -6,7 +6,10 @@ namespace Gist\Api\Tests\Core;
 
 use Gist\Api\ApiError;
 use Gist\Api\ConnectionError;
+use Gist\Api\Internal\CurlHttpClient;
+use Gist\Api\Internal\HttpClient;
 use Gist\Api\Internal\Transport;
+use Gist\Api\Internal\TransportFailure;
 use Gist\Api\Tests\Support\LoopbackServer;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -302,6 +305,236 @@ final class CurlAdapterTest extends TestCase
         self::assertCount(1, $pauses);
         self::assertGreaterThanOrEqual(0.5, $pauses[0]);
         self::assertLessThanOrEqual(0.625, $pauses[0]);
+    }
+
+    public function testHostnameContainingSslOrTlsIsNotMisclassifiedAsTls(): void
+    {
+        $classify = new \ReflectionMethod(CurlHttpClient::class, 'classifyCurlError');
+
+        $cases = [
+            'dns ssl host' => [
+                CURLE_COULDNT_RESOLVE_HOST,
+                'Could not resolve host: ssl.example.invalid',
+                0.0,
+                0.0,
+                0,
+                'connect',
+                'connect',
+            ],
+            'dns tls host' => [
+                CURLE_COULDNT_RESOLVE_HOST,
+                'Could not resolve host: tls.example.invalid',
+                0.0,
+                0.0,
+                0,
+                'connect',
+                'connect',
+            ],
+            'refused ssl host' => [
+                CURLE_COULDNT_CONNECT,
+                "Failed to connect to ssl.example.invalid port 443 after 10 ms: Couldn't connect to server",
+                0.0,
+                0.0,
+                0,
+                'connect',
+                'connect',
+            ],
+            'unreachable tls host' => [
+                CURLE_COULDNT_CONNECT,
+                'Failed to connect to tls.example.invalid port 443 after 10 ms: No route to host',
+                0.0,
+                0.0,
+                0,
+                'connect',
+                'host_unreachable',
+            ],
+            'connect timeout ssl host' => [
+                CURLE_OPERATION_TIMEDOUT,
+                'Failed to connect to ssl.example.invalid port 443 after 10 ms: Timeout was reached',
+                0.0,
+                0.0,
+                0,
+                'connect',
+                'connect_timeout',
+            ],
+            'tls failure remains tls' => [
+                CURLE_SSL_CACERT,
+                'SSL certificate problem: self-signed certificate',
+                0.01,
+                0.01,
+                0,
+                'connect',
+                'tls',
+            ],
+        ];
+
+        foreach ($cases as $label => [$code, $message, $connectTime, $preTransferTime, $requestSize, $phase, $kind]) {
+            $failure = $classify->invoke(null, $code, $message, $connectTime, $preTransferTime, $requestSize);
+            self::assertInstanceOf(TransportFailure::class, $failure, $label);
+            self::assertSame($phase, $failure->phase, $label);
+            self::assertSame($kind, $failure->kind, $label);
+        }
+    }
+
+    public function testLoopbackHugeFiniteTimeoutsDoNotOverflowMillisecondConversion(): void
+    {
+        $server = LoopbackServer::startOk();
+        try {
+            $transport = new Transport('tok', $server->url(), PHP_FLOAT_MAX, PHP_FLOAT_MAX, 0);
+            set_error_handler(static function (int $severity, string $message, string $file, int $line): bool {
+                throw new \ErrorException($message, 0, $severity, $file, $line);
+            });
+            try {
+                $result = $transport->request('GET', '/teams');
+            } finally {
+                restore_error_handler();
+            }
+            self::assertIsArray($result);
+            self::assertSame('abc', $result['workspace_id'] ?? null);
+            self::assertSame(['/teams'], $server->state()['paths']);
+        } finally {
+            $server->stop();
+        }
+    }
+
+    public function testLoopbackSlowProgressingUploadDoesNotTimeOut(): void
+    {
+        $server = LoopbackServer::startSlowUpload();
+        try {
+            $pauses = [];
+            $transport = new Transport(
+                'tok',
+                $server->url(),
+                2.0,
+                0.25,
+                2,
+                null,
+                static function (float $seconds) use (&$pauses): void {
+                    $pauses[] = $seconds;
+                },
+                static fn (): float => 1_000_000_000.0,
+                static fn (float $min, float $max): float => 0.0,
+            );
+            $payload = str_repeat('a', 16 * 1024 * 1024);
+            $started = microtime(true);
+            $result = $transport->requestRaw(
+                'POST',
+                '/upload',
+                rawBody: $payload,
+                contentType: 'application/octet-stream',
+            );
+            $elapsed = microtime(true) - $started;
+            self::assertInstanceOf(\stdClass::class, $result);
+            self::assertSame('abc', $result->workspace_id ?? null);
+            self::assertGreaterThan(0.25, $elapsed);
+            self::assertSame([], $pauses);
+            $state = $server->state();
+            self::assertSame(['/upload'], $state['paths']);
+            self::assertCount(1, $state['requests']);
+            self::assertStringContainsString('Authorization: Bearer tok', $state['requests'][0]);
+        } finally {
+            $server->stop();
+        }
+    }
+
+    public function testLoopbackStalledUploadTimesOutAsReadTimeout(): void
+    {
+        $server = LoopbackServer::startStallUpload();
+        try {
+            $pauses = [];
+            $transport = new Transport(
+                'tok',
+                $server->url(),
+                2.0,
+                0.25,
+                2,
+                null,
+                static function (float $seconds) use (&$pauses): void {
+                    $pauses[] = $seconds;
+                },
+                static fn (): float => 1_000_000_000.0,
+                static fn (float $min, float $max): float => 0.0,
+            );
+            $payload = str_repeat('a', 16 * 1024 * 1024);
+            $started = microtime(true);
+            try {
+                $transport->requestRaw(
+                    'POST',
+                    '/upload',
+                    rawBody: $payload,
+                    contentType: 'application/octet-stream',
+                );
+                self::fail('Expected ConnectionError');
+            } catch (ConnectionError $error) {
+                $elapsed = microtime(true) - $started;
+                self::assertStringStartsWith('read timeout:', $error->getMessage());
+                self::assertNotNull($error->getPrevious());
+                self::assertGreaterThanOrEqual(0.1, $elapsed);
+                self::assertLessThan(1.5, $elapsed);
+            }
+            self::assertSame([], $pauses);
+            $server->waitFor(static fn (array $state): bool => $state['accepts'] >= 1);
+            self::assertSame(1, $server->state()['accepts']);
+        } finally {
+            $server->stop();
+        }
+    }
+
+    public function testLoopbackExceptionTraceRedactsAuthorizationWithExceptionArgsEnabled(): void
+    {
+        if (PHP_VERSION_ID < 80200) {
+            self::markTestSkipped('SensitiveParameter redaction requires PHP 8.2 or newer');
+        }
+        foreach ([HttpClient::class, CurlHttpClient::class] as $class) {
+            $method = new \ReflectionMethod($class, 'send');
+            $parameter = $method->getParameters()[0] ?? null;
+            self::assertNotNull($parameter);
+            self::assertCount(
+                1,
+                $parameter->getAttributes(\SensitiveParameter::class),
+                $class . '::send must mark its request parameter SensitiveParameter',
+            );
+        }
+
+        $server = LoopbackServer::startClose();
+        try {
+            $secret = 'tok-secret-value-123';
+            $previousSetting = ini_get('zend.exception_ignore_args');
+            ini_set('zend.exception_ignore_args', '0');
+            try {
+                $transport = new Transport($secret, $server->url(), 2.0, 2.0, 0);
+                try {
+                    $transport->request('GET', '/teams');
+                    self::fail('Expected ConnectionError');
+                } catch (ConnectionError $error) {
+                    $prior = $error->getPrevious();
+                    self::assertNotNull($prior);
+                    $trace = $prior->getTrace();
+                    $exported = var_export($trace, true);
+                    $encoded = json_encode($trace);
+                    self::assertIsString($encoded);
+                    foreach ([$exported, $encoded, (string) $error] as $rendered) {
+                        self::assertStringNotContainsString($secret, $rendered);
+                        self::assertStringNotContainsString('Bearer ' . $secret, $rendered);
+                    }
+                    $sendFrame = null;
+                    foreach ($trace as $frame) {
+                        if (($frame['function'] ?? null) === 'send' && ($frame['class'] ?? null) === CurlHttpClient::class) {
+                            $sendFrame = $frame;
+                            break;
+                        }
+                    }
+                    self::assertIsArray($sendFrame);
+                    self::assertInstanceOf(\SensitiveParameterValue::class, $sendFrame['args'][0] ?? null);
+                }
+            } finally {
+                if (is_string($previousSetting)) {
+                    ini_set('zend.exception_ignore_args', $previousSetting);
+                }
+            }
+        } finally {
+            $server->stop();
+        }
     }
 
     /**
