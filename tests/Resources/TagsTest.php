@@ -172,8 +172,8 @@ final class TagsTest extends TestCase
 
         try {
             $client->tags->tagContacts(name: 'VIP', contacts: ['a@x.com']);
-            self::fail('Expected InvalidArgumentException');
-        } catch (InvalidArgumentException $exception) {
+            self::fail('Expected TypeError');
+        } catch (TypeError $exception) {
             self::assertSame('each contact must be a map', $exception->getMessage());
         }
         self::assertSame(0, $http->requestCount());
@@ -248,8 +248,8 @@ final class TagsTest extends TestCase
 
         try {
             $client->tags->untagContacts(name: 'a', contacts: 'x');
-            self::fail('Expected InvalidArgumentException');
-        } catch (InvalidArgumentException $exception) {
+            self::fail('Expected TypeError');
+        } catch (TypeError $exception) {
             self::assertSame('contacts must be a non-empty array', $exception->getMessage());
         }
         self::assertSame(0, $http->requestCount());
@@ -262,8 +262,8 @@ final class TagsTest extends TestCase
 
         try {
             $client->tags->untagContacts(name: 'VIP', contacts: ['a@x.com']);
-            self::fail('Expected InvalidArgumentException');
-        } catch (InvalidArgumentException $exception) {
+            self::fail('Expected TypeError');
+        } catch (TypeError $exception) {
             self::assertSame('each contact must be a map', $exception->getMessage());
         }
         self::assertSame(0, $http->requestCount());

@@ -102,12 +102,18 @@ final class Tags extends ResourceBase
      */
     private function requireContacts(mixed $contacts): array
     {
-        if (!is_array($contacts) || $contacts === []) {
+        if (!is_array($contacts)) {
+            throw new TypeError('contacts must be a non-empty array');
+        }
+        if ($contacts === [] || !array_is_list($contacts)) {
             throw new InvalidArgumentException('contacts must be a non-empty array');
         }
         $result = [];
         foreach ($contacts as $contact) {
-            if (!is_array($contact) || $contact === [] || array_is_list($contact)) {
+            if (!is_array($contact)) {
+                throw new TypeError('each contact must be a map');
+            }
+            if (array_is_list($contact)) {
                 throw new InvalidArgumentException('each contact must be a map');
             }
             $result[] = $contact;

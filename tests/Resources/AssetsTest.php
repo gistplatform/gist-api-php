@@ -8,8 +8,8 @@ use Gist\Api\Internal\HttpRequest;
 use Gist\Api\ServerError;
 use Gist\Api\Tests\Support\TestClient;
 use Gist\Api\UnprocessableEntityError;
-use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
+use TypeError;
 
 final class AssetsTest extends TestCase
 {
@@ -244,8 +244,8 @@ final class AssetsTest extends TestCase
 
         try {
             $client->assets->upload(42);
-            self::fail('Expected InvalidArgumentException');
-        } catch (InvalidArgumentException $exception) {
+            self::fail('Expected TypeError');
+        } catch (TypeError $exception) {
             self::assertSame('file must be an IO or a path', $exception->getMessage());
         }
 

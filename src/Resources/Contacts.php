@@ -59,7 +59,10 @@ final class Contacts extends ResourceBase
 
     public function batchCreate(mixed $contacts): mixed
     {
-        if (!is_array($contacts) || !array_is_list($contacts)) {
+        if (!is_array($contacts)) {
+            throw new TypeError('contacts must be an array');
+        }
+        if (!array_is_list($contacts)) {
             throw new InvalidArgumentException('contacts must be an array');
         }
         $prepared = [];

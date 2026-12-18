@@ -85,7 +85,7 @@ final class Assets extends ResourceBase
             return [$contents, $name === '' ? 'upload' : $name];
         }
 
-        throw new InvalidArgumentException('file must be an IO or a path');
+        throw new TypeError('file must be an IO or a path');
     }
 
     private function generateBoundary(): string

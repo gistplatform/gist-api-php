@@ -390,8 +390,8 @@ final class ContactsTest extends TestCase
 
         try {
             $client->contacts->batchCreate(contacts: 'x');
-            self::fail('Expected InvalidArgumentException');
-        } catch (InvalidArgumentException $exception) {
+            self::fail('Expected TypeError');
+        } catch (TypeError $exception) {
             self::assertSame('contacts must be an array', $exception->getMessage());
         }
         self::assertSame(0, $http->requestCount());
