@@ -827,7 +827,7 @@ Before any writes, the script must verify the credential against `tokenInfo()` a
 
 Version 1.0.0 is prepared but unreleased and has not been published. Do not push, merge, tag or publish without explicit owner authorization.
 
-1. Check `CHANGELOG.md`, package contents and version before release. Update the `## 1.0.0 (unreleased)` section to the release date when authorized (see [CHANGELOG.md](CHANGELOG.md)). `composer.json` intentionally has no `version` field; Packagist derives versions from git tags.
+1. Check the archive contents and confirm the version in `Transport::USER_AGENT`, its tests and [CHANGELOG.md](CHANGELOG.md) matches the intended tag. Before tagging, date the changelog entry and remove pre-release wording from this README and the changelog. Packagist derives the version from Git tags, so leave the version field out of `composer.json`.
 2. Obtain owner approval before creating the GitHub repository or pushing changes. After CI passes, obtain approval to merge into `main`.
 3. With owner approval, connect `gistplatform/gist-api` to Packagist. Packagist imports tags automatically. Obtain explicit publication approval before pushing the matching tag (`v1.0.0`).
 4. Verify the tagged release notes match `CHANGELOG.md` and that Packagist serves the expected archive (`composer.json`, `LICENSE`, `README.md`, `CHANGELOG.md`, `src/*.php`). Keep credentials, `vendor/`, archives and build output untracked.
