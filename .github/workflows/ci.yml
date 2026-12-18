@@ -51,7 +51,7 @@ jobs:
           archive=build/package.zip
           test -s "$archive"
           entries="$(unzip -Z1 "$archive")"
-          for required in composer.json LICENSE src/Client.php; do
+          for required in composer.json LICENSE README.md CHANGELOG.md src/Client.php; do
             if ! printf '%s\n' "$entries" | grep -Fxq "$required"; then
               echo "Archive is missing required file: $required" >&2
               exit 1

@@ -1,6 +1,6 @@
 # gist-api-php
 
-A dependency-free PHP client for the [Gist API](https://developers.getgist.com/): contacts, conversations, companies, notes, deals and pipelines, events, tags, subscription types, segments, forms, campaigns, teams and teammates, help center articles and collections, news, file uploads and ecommerce.
+The official PHP client for the [Gist API](https://developers.getgist.com/): contacts, conversations, companies, notes, deals and pipelines, events, tags, subscription types, segments, forms, campaigns, teams and teammates, help center articles and collections, news, file uploads and ecommerce.
 
 The Composer package is `gistplatform/gist-api` and the namespace is `Gist\Api`. Version 1.0.0 is unreleased. The package requires PHP 8.1 or later and `ext-curl`, and has no runtime Composer dependencies.
 
@@ -11,8 +11,6 @@ Once version 1.0.0 is released and available on Packagist, add the package with 
 ```sh
 composer require gistplatform/gist-api
 ```
-
-Version 1.0.0 is currently unreleased and is not yet available from Packagist. The package requires PHP 8.1+ and `ext-curl`; development dependencies (`phpunit/phpunit` and `phpstan/phpstan`) are not installed in consumer projects.
 
 ## Quick start
 
@@ -48,7 +46,7 @@ Resource methods return associative arrays with string keys: the API's JSON with
 - Wire field names stay in their API spelling (`user_id`, `external_id`, `parent_collection_id`, `custom_properties`, `message_type`, and so on) when passed as named arguments. Fixed lookup and option parameters use camelCase (`findBy(userId: ...)`, `batchCreate(contacts: ...)`, `assets->upload(..., contentType: ...)`).
 - Query parameters for list methods are passed as one associative array, for example `$client->contacts->list(['page' => 2, 'per_page' => 10])`. `null` query entries are omitted; `false` and `0` are kept.
 - Arrays encode as JSON lists and associative arrays as JSON objects. Empty arrays in maps expected to be JSON objects (`custom_properties`, conversation `from`, form `fields`, event `properties`, translation maps and similar) are encoded as `{}`; explicit `null` values in request bodies are preserved.
-- The SDK never mutates the arrays or nested values you pass; merges, forced fields and copies operate on copies. Invalid attribute types or values are rejected locally before any request is sent.
+- The SDK never mutates the arrays or nested values you pass; merges, forced fields and copies operate on copies. The SDK validates argument shapes and identifiers locally. The API validates resource-specific fields.
 
 ## Configuration
 
@@ -786,11 +784,11 @@ After the last attempt the final error is raised (`Gist\Api\ApiError` subclass, 
 
 ## Thread safety
 
-One `Gist\Api\Client` can be shared across threads. Resource objects are built once per client and returned as the same instances, and they hold no per-request mutable state. Each request creates its own cURL handle and a fresh connection; there is no connection pooling or shared request state. Tokens and configuration are isolated per client instance.
+Reuse a `Gist\Api\Client` within a worker. In a multi-worker application, create one client per worker. Resource objects are built once per client and returned as the same instances, and they hold no per-request mutable state. Each request creates its own cURL handle and a fresh connection; there is no connection pooling or shared request state. Tokens and configuration are isolated per client instance.
 
 ## PHP versions
 
-PHP 8.1 and later with `ext-curl`, tested in CI on PHP 8.1 and the latest stable PHP (currently 8.6). PHP 8.1 is supported even though upstream has reached end of life. The package has no runtime Composer dependencies and uses cURL directly (`ext-curl`); development tooling is PHPUnit `^10.5` and PHPStan `^2.4` at maximum level.
+PHP 8.1 and later with `ext-curl`, with CI configured for PHP 8.1 and 8.6. PHP 8.1 is supported even though upstream has reached end of life. The package has no runtime Composer dependencies and uses cURL directly (`ext-curl`); development tooling is PHPUnit `^10.5` and PHPStan `^2.4` at maximum level.
 
 ## Upgrading
 
@@ -814,10 +812,10 @@ composer archive --format=zip --dir=/tmp
 - `composer archive --format=zip --dir=/tmp` builds the distribution archive. Inspect it before release: it should contain only `composer.json`, `LICENSE`, `README.md`, `CHANGELOG.md` and `src/*.php` (development files, tests, scripts and dotfiles are export-ignored). Install the archive in a clean Composer consumer project with `ext-curl` and no development dependencies to verify autoloading, package identity, MIT license and version.
 - CI runs Composer validation, PHPUnit with the JUnit report, PHPStan at maximum level, the parity check and an archive contents check on PHP 8.1 and the latest stable PHP.
 
-`scripts/smoke.php` is a manual smoke test against a live API, for the authorized demo workspace only. It creates, updates and deletes records across most resources (contacts, conversations, tags, companies, deals, pipelines, notes, draft articles and news items) and adds ecommerce records and an uploaded image that the API cannot delete, so it writes live data: never run it in CI and never use an internal production key. Supply only the authorized demo credential for that process and never print secrets or log raw payloads:
+`scripts/smoke.php` is a manual smoke test against a live API, for the authorized demo workspace only. It creates, updates and deletes records across most resources (contacts, conversations, tags, companies, deals, pipelines, notes, draft articles and news items) and adds ecommerce records and an uploaded image that the API cannot delete, so it writes live data: never run it in CI and never use an internal production key. Supply the authorized demo credential through the GIST_API_KEY environment variable for that process only and never print secrets or log raw payloads:
 
 ```sh
-GIST_API_KEY=your-api-key php scripts/smoke.php
+php scripts/smoke.php
 ```
 
 Before any writes, the script must verify the credential against `tokenInfo()` and confirm the workspace is the authorized demo workspace; abort if the workspace does not match.
@@ -827,8 +825,8 @@ Before any writes, the script must verify the credential against `tokenInfo()` a
 Version 1.0.0 is prepared but unreleased and has not been published. Do not push, merge, tag or publish without explicit owner authorization.
 
 1. Check `CHANGELOG.md`, package contents and version before release. Update the `## 1.0.0 (unreleased)` section to the release date when authorized (see [CHANGELOG.md](CHANGELOG.md)). `composer.json` intentionally has no `version` field; Packagist derives versions from git tags.
-2. Merge the release change to the default branch (`main`) after CI passes.
-3. Ask the owner to create/approve the GitHub repository, connect `gistplatform/gist-api` on Packagist (setup is one-time and requires the owner's Packagist account) and push a tag matching the version (`v1.0.0`). Once connected, Packagist imports tags automatically and updates on future tags, so tagging is a publication action.
+2. Obtain owner approval before creating the GitHub repository or pushing changes. After CI passes, obtain approval to merge into `main`.
+3. With owner approval, connect `gistplatform/gist-api` to Packagist. Packagist imports tags automatically. Obtain explicit publication approval before pushing the matching tag (`v1.0.0`).
 4. Verify the tagged release notes match `CHANGELOG.md` and that Packagist serves the expected archive (`composer.json`, `LICENSE`, `README.md`, `CHANGELOG.md`, `src/*.php`). Keep credentials, `vendor/`, archives and build output untracked.
 
 ## License
