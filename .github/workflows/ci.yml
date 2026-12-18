@@ -64,3 +64,20 @@ jobs:
             exit 1
           fi
           echo "Archive inspection passed."
+
+      - name: Check autoloading without development packages
+        run: |
+          set -eu
+          consumer="$(mktemp -d)"
+          unzip -q build/package.zip -d "$consumer"
+          cd "$consumer"
+          composer dump-autoload --no-dev --no-plugins --no-scripts
+          php -r '
+            require "vendor/autoload.php";
+            try {
+                new Gist\Api\Client("");
+                exit(1);
+            } catch (InvalidArgumentException $e) {
+                exit(0);
+            }
+          '

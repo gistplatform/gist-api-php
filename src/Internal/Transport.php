@@ -43,7 +43,7 @@ final class Transport
      * @param (callable(float, float): float)|null $uniform
      */
     public function __construct(
-        mixed $accessToken,
+        #[\SensitiveParameter] mixed $accessToken,
         mixed $baseUrl = Client::DEFAULT_BASE_URL,
         mixed $openTimeout = 5.0,
         mixed $readTimeout = 30.0,

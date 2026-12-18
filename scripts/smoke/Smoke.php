@@ -368,9 +368,13 @@ final class Smoke
         $this->step('contacts.create upsert', function (): void {
             $identifier = $this->need($this->contactId, 'contact was not created');
             $updatedName = $this->name('contact-updated');
-            $updated = $this->client->contacts->create(email: $this->email, name: $updatedName);
+            $updated = $this->client->contacts->create(id: $identifier, name: $updatedName);
             if (!is_array($updated) || ($updated['id'] ?? null) !== $identifier) {
                 throw new StepFailure('upsert returned a different id');
+            }
+            $found = $this->client->contacts->findBy(email: $this->email);
+            if (!is_array($found) || ($found['id'] ?? null) !== $identifier || ($found['name'] ?? null) !== $updatedName) {
+                throw new StepFailure('upsert did not persist the expected name');
             }
             if (($updated['name'] ?? null) !== $updatedName) {
                 throw new StepFailure('upsert did not return the new name');

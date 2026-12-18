@@ -75,7 +75,7 @@ $client = new Client(
 );
 ```
 
-Invalid options (blank or malformed token, non-HTTP base URL or one with credentials, query or fragment, non-positive timeouts, negative `maxRetries`, or wrong types) raise `InvalidArgumentException` or `TypeError` before any I/O. The normalized URL is available as `$client->baseUrl`; the token has no public reader and is omitted from errors, logs and string dumps. Redirects are not followed: a 3xx response raises an `ApiError` with the actual status.
+Invalid options (blank or malformed token, non-HTTP base URL or one with credentials, query or fragment, non-positive timeouts, negative `maxRetries`, or wrong types) raise `InvalidArgumentException` or `TypeError` before any I/O. The normalized URL is available as `$client->baseUrl`; the token has no public reader. Redirects are not followed: a 3xx response raises an `ApiError` with the actual status.
 
 ## Authentication
 
@@ -94,7 +94,9 @@ OAuth access tokens work only on the resources an app's scopes cover; elsewhere 
 | `client->tokenInfo()` | Yes, with any valid token |
 | Everything else: `events->track`, subscription types, segments, forms, campaigns, companies, company properties, contact notes, company notes, pipelines, stages, deals, articles, collections, assets, news centers, news items, ecommerce | No: API key only |
 
-Read-only API keys allow GET requests and `conversations->search`; any other write raises `Gist\Api\PermissionError` (`403`). The API rate limit is 100 requests per 10 seconds per workspace. Requests over the limit return `429` (`Gist\Api\RateLimitError`); the client retries them as described under [Retries](#retries). Tokens are normalized once (`Bearer ` prefix trimmed, surrounding whitespace removed) and sent in a single `Authorization` header; credentials are never placed in query strings or exposed in errors or string dumps.
+Read-only API keys allow GET requests and `conversations->search`; any other write raises `Gist\Api\PermissionError` (`403`). The API rate limit is 100 requests per 10 seconds per workspace. Requests over the limit return `429` (`Gist\Api\RateLimitError`); the client retries them as described under [Retries](#retries). Tokens are normalized once (`Bearer ` prefix trimmed, surrounding whitespace removed) and sent in a single `Authorization` header; the client keeps credentials out of URLs and debug output.
+
+On PHP 8.2+, the SDK marks credential parameters as sensitive in exception traces. On PHP 8.1, set `zend.exception_ignore_args=On` in php.ini to keep arguments out of traces. Avoid logging request headers or passing tokens to application helpers that record their arguments.
 
 ## Contacts
 

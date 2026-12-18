@@ -54,7 +54,7 @@ class Client
     private array $resources = [];
 
     public function __construct(
-        mixed $accessToken,
+        #[\SensitiveParameter] mixed $accessToken,
         mixed $baseUrl = self::DEFAULT_BASE_URL,
         mixed $openTimeout = 5,
         mixed $readTimeout = 30,
@@ -125,7 +125,7 @@ class Client
     }
 
     protected function createTransport(
-        string $accessToken,
+        #[\SensitiveParameter] string $accessToken,
         string $baseUrl,
         float $openTimeout,
         float $readTimeout,

@@ -319,4 +319,37 @@ final class ClientTest extends TestCase
             }
         }
     }
+
+    public function testCredentialTraceProtection(): void
+    {
+        $previous = ini_set('zend.exception_ignore_args', PHP_VERSION_ID >= 80200 ? '0' : '1');
+        try {
+            foreach (['trace-dummy-secret', 'trace-dummy-secret invalid'] as $token) {
+                try {
+                    new Client($token, 'bad-url');
+                    self::fail('Expected validation failure');
+                } catch (InvalidArgumentException $error) {
+                    self::assertStringNotContainsString('trace-dummy', $error->getTraceAsString());
+                    foreach ($error->getTrace() as $frame) {
+                        self::assertFalse(in_array($token, $frame['args'] ?? [], true));
+                    }
+                }
+            }
+        } finally {
+            if ($previous !== false) {
+                ini_set('zend.exception_ignore_args', $previous);
+            }
+        }
+    }
+
+    public function testListCannotBeUsedAsAttributes(): void
+    {
+        $client = new TestClient();
+        $this->expectException(TypeError::class);
+        try {
+            $client->contacts->create(['ada@example.com']);
+        } finally {
+            self::assertSame(0, $client->http->requestCount());
+        }
+    }
 }

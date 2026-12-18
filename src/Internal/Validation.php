@@ -9,7 +9,7 @@ use TypeError;
 
 final class Validation
 {
-    public static function normalizeToken(mixed $value): string
+    public static function normalizeToken(#[\SensitiveParameter] mixed $value): string
     {
         if ($value === null) {
             throw new InvalidArgumentException('access_token is required');
@@ -193,13 +193,13 @@ final class Validation
     {
         if ($attrs === null) {
             $result = [];
-        } elseif (is_array($attrs)) {
+        } elseif (is_array($attrs) && ($attrs === [] || !array_is_list($attrs))) {
             $result = [];
             foreach ($attrs as $key => $value) {
                 $result[(string) $key] = $value;
             }
         } else {
-            throw new TypeError('attributes must be an array');
+            throw new TypeError('attributes must be an associative array');
         }
 
         foreach ($kwargs as $key => $value) {

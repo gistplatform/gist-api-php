@@ -252,6 +252,7 @@ final class SmokeTest extends TestCase
         $http->json(200, ['contact' => ['id' => 'c-1']]);
         $http->json(200, ['contact' => ['id' => 'c-1', 'email' => $email]]);
         $http->json(200, ['contact' => ['id' => 'c-1', 'name' => $updatedName]]);
+        $http->json(200, ['contact' => ['id' => 'c-1', 'email' => $email, 'name' => $updatedName]]);
         $client = new TestClient('tok', http: $http);
 
         $smoke = new Smoke(
@@ -267,7 +268,7 @@ final class SmokeTest extends TestCase
         self::assertSame(4, $smoke->passedCount());
         self::assertSame(0, $smoke->failureCount());
         self::assertSame([], $smoke->skips());
-        self::assertSame(4, $http->requestCount());
+        self::assertSame(5, $http->requestCount());
         $requests = $http->requests();
 
         self::assertSame('POST', $requests[0]->method);
@@ -287,7 +288,9 @@ final class SmokeTest extends TestCase
         self::assertSame('POST', $requests[3]->method);
         self::assertSame('https://api.getgist.com/contacts', $requests[3]->url);
         $upsertBody = json_decode((string) $requests[3]->body, true, 512, JSON_THROW_ON_ERROR);
-        self::assertSame($email, $upsertBody['email']);
+        self::assertSame('c-1', $upsertBody['id']);
+        self::assertSame('GET', $requests[4]->method);
+        self::assertSame($requests[2]->url, $requests[4]->url);
         self::assertSame($updatedName, $upsertBody['name']);
 
         $report = $smoke->report();
