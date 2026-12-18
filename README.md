@@ -42,8 +42,9 @@ Resource methods return associative arrays with string keys: the API's JSON with
 ### Attributes and arrays
 
 - Attribute methods such as `contacts->create` and `conversations->update` accept one associative array, named arguments, or both: `$client->contacts->create(['email' => 'ada@example.com'], name: 'Ada')`. Named arguments override array entries with the same key.
-- Top-level attribute keys are sent as strings in insertion order. Nested arrays and objects pass through unchanged, and unknown keys are sent to the server rather than dropped locally (the server may ignore them).
+- Top-level attribute keys are sent as strings in insertion order. Unrestricted attribute maps preserve unknown keys. Tag operations send only their documented top-level fields.
 - Wire field names stay in their API spelling (`user_id`, `external_id`, `parent_collection_id`, `custom_properties`, `message_type`, and so on) when passed as named arguments. Fixed lookup and option parameters use camelCase (`findBy(userId: ...)`, `batchCreate(contacts: ...)`, `assets->upload(..., contentType: ...)`).
+- PHP reserves parameter names for arguments. If a wire key matches an argument you already passed, put it in the attribute array, for example `$client->conversations->update(5, ['id' => 7])`. Campaign and tag IDs always come from the positional argument when supplied.
 - Query parameters for list methods are passed as one associative array, for example `$client->contacts->list(['page' => 2, 'per_page' => 10])`. `null` query entries are omitted; `false` and `0` are kept.
 - Arrays encode as JSON lists and associative arrays as JSON objects. Empty arrays in maps expected to be JSON objects (`custom_properties`, conversation `from`, form `fields`, event `properties`, translation maps and similar) are encoded as `{}`; explicit `null` values in request bodies are preserved.
 - The SDK never mutates the arrays or nested values you pass; merges, forced fields and copies operate on copies. The SDK validates argument shapes and identifiers locally. The API validates resource-specific fields.
@@ -147,7 +148,7 @@ $client->contacts->addCompany(42, external_id: 'acme-1');
 $client->contacts->removeCompany(42, 7);
 ```
 
-`contacts->batchCreate` requires the `contacts` array argument; the server rejects empty arrays or invalid elements. `batchStatus` returns the whole response body, including import `errors` when present.
+`contacts->batchCreate` requires a list with consecutive keys starting at zero. Use `array_values($contacts)` after filtering. The server rejects empty arrays or invalid elements. `batchStatus` returns the whole response body, including import `errors` when present.
 
 ## Conversations
 

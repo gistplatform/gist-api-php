@@ -24,23 +24,23 @@ final class Campaigns extends ResourceBase
         return $this->httpGet($this->path('campaigns', $campaignId), null, 'campaign');
     }
 
-    public function subscribe(mixed $id, mixed $attrs = null, mixed ...$kwargs): mixed
+    public function subscribe(mixed $campaignId, mixed $attrs = null, mixed ...$kwargs): mixed
     {
-        $this->requireId($id);
+        $this->requireId($campaignId);
         $body = $this->attributes($attrs, $kwargs);
         unset($body['id']);
-        $body = $this->forced($body, ['id' => $id]);
+        $body = $this->forced($body, ['id' => $campaignId]);
 
         return $this->httpPost('/campaigns', $body, null);
     }
 
-    public function unsubscribe(mixed $id, mixed $attrs = null, mixed ...$kwargs): mixed
+    public function unsubscribe(mixed $campaignId, mixed $attrs = null, mixed ...$kwargs): mixed
     {
-        $this->requireId($id);
+        $this->requireId($campaignId);
         $body = $this->attributes($attrs, $kwargs);
         unset($body['id'], $body['unsubscribed']);
         $body = $this->forced($body, [
-            'id' => $id,
+            'id' => $campaignId,
             'unsubscribed' => true,
         ]);
 

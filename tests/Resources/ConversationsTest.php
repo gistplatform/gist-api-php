@@ -649,4 +649,17 @@ final class ConversationsTest extends TestCase
             self::assertSame($message, $exception->getMessage());
         }
     }
+
+    public function testNextPageKeepsOriginalFilterObjectValues(): void
+    {
+        $client = new TestClient();
+        $client->http->json(200, ['conversations' => [], 'pages' => ['next' => '/conversations/search?page=2']]);
+        $client->http->json(200, ['conversations' => []]);
+        $filter = (object) ['value' => 'original'];
+        $page = $client->conversations->search([[$filter]]);
+        $original = $client->http->lastRequest()->body;
+        $filter->value = 'changed';
+        $page->nextPage();
+        self::assertSame($original, $client->http->lastRequest()->body);
+    }
 }

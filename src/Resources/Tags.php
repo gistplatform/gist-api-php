@@ -27,13 +27,12 @@ final class Tags extends ResourceBase
         return $this->httpPost('/tags', ['name' => $name], 'tag');
     }
 
-    public function update(mixed $id, mixed $attrs = null, mixed ...$kwargs): mixed
+    public function update(mixed $tagId, mixed $attrs = null, mixed ...$kwargs): mixed
     {
-        $this->requireId($id);
+        $this->requireId($tagId);
         $attributes = $this->attributes($attrs, $kwargs);
         $name = $this->requireName($attributes['name'] ?? null);
-        unset($attributes['id'], $attributes['name']);
-        $body = $this->forced($attributes, ['id' => $id, 'name' => $name]);
+        $body = ['id' => $tagId, 'name' => $name];
 
         return $this->httpPost('/tags', $body, 'tag');
     }
@@ -43,13 +42,12 @@ final class Tags extends ResourceBase
         $attributes = $this->attributes($attrs, $kwargs);
         $name = $this->requireName($attributes['name'] ?? null);
         $contacts = $this->requireContacts($attributes['contacts'] ?? null);
-        if (array_key_exists('id', $attributes) && $attributes['id'] === null) {
-            unset($attributes['id']);
+        $body = ['name' => $name, 'contacts' => $contacts];
+        if (isset($attributes['id'])) {
+            $body['id'] = $attributes['id'];
         }
-        $attributes['name'] = $name;
-        $attributes['contacts'] = $contacts;
 
-        return $this->httpPost('/tags', $attributes, 'tag');
+        return $this->httpPost('/tags', $body, 'tag');
     }
 
     public function untagContacts(mixed $attrs = null, mixed ...$kwargs): mixed
@@ -69,13 +67,12 @@ final class Tags extends ResourceBase
             }
             $prepared[] = $this->forced($copy, ['untag' => true]);
         }
-        if (array_key_exists('id', $attributes) && $attributes['id'] === null) {
-            unset($attributes['id']);
+        $body = ['name' => $name, 'contacts' => $prepared];
+        if (isset($attributes['id'])) {
+            $body['id'] = $attributes['id'];
         }
-        $attributes['name'] = $name;
-        $attributes['contacts'] = $prepared;
 
-        return $this->httpPost('/tags', $attributes, 'tag');
+        return $this->httpPost('/tags', $body, 'tag');
     }
 
     public function delete(mixed $id): mixed

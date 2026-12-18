@@ -171,4 +171,14 @@ final class CampaignsTest extends TestCase
         self::assertSame(['id' => 'a/b c'], $client->campaigns->find('a/b c'));
         self::assertSame('https://api.getgist.com/campaigns/a%2Fb%20c', $http->lastRequest()->url);
     }
+
+    public function testPositionalCampaignIdOverridesNamedWireId(): void
+    {
+        $client = new TestClient();
+        foreach (['subscribe', 'unsubscribe'] as $method) {
+            $client->http->json(200, ['ok' => true]);
+            $client->campaigns->{$method}(5, id: 9, email: 'a@example.com');
+            self::assertSame(5, json_decode($client->http->lastRequest()->body, true)['id']);
+        }
+    }
 }

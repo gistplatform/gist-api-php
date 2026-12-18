@@ -250,6 +250,14 @@ final class Page implements \Countable, \IteratorAggregate
 
     private static function copyValue(mixed $value): mixed
     {
+        if ($value instanceof \stdClass) {
+            $copy = new \stdClass();
+            foreach (get_object_vars($value) as $key => $item) {
+                $copy->{$key} = self::copyValue($item);
+            }
+
+            return $copy;
+        }
         if (is_array($value)) {
             $copy = [];
             foreach ($value as $key => $item) {

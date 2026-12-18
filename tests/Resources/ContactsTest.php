@@ -787,4 +787,17 @@ final class ContactsTest extends TestCase
         self::assertSame('{"id":21,"unknown":{"a":1}}', $http->lastRequest()->body);
         self::assertSame(['id' => 21, 'unknown' => ['a' => 1]], $attrs);
     }
+
+    public function testBatchRequiresAListBeforeDispatch(): void
+    {
+        $client = new TestClient();
+        foreach ([['email' => 'a@example.com'], [0 => ['id' => 1], 2 => ['id' => 2]]] as $invalid) {
+            try {
+                $client->contacts->batchCreate($invalid);
+                self::fail('Expected a list validation error');
+            } catch (\InvalidArgumentException) {
+                self::assertSame(0, $client->http->requestCount());
+            }
+        }
+    }
 }

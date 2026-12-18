@@ -357,7 +357,7 @@ final class TagsTest extends TestCase
         $request = $http->lastRequest();
         self::assertSame('POST', $request->method);
         self::assertSame('https://api.getgist.com/tags', $request->url);
-        self::assertSame('{"color":"blue","id":5,"name":"VIP"}', $request->body);
+        self::assertSame('{"id":5,"name":"VIP"}', $request->body);
     }
 
     public function testOP_tags_tag_and_untag_contacts_omit_null_id_and_do_not_mutate_contacts(): void
@@ -379,5 +379,16 @@ final class TagsTest extends TestCase
             $http->requests()[1]->body,
         );
         self::assertSame([['email' => 'a@x.com', 'untag' => false]], $contacts);
+    }
+
+    public function testTagWritesExcludeUnrelatedRecipientFields(): void
+    {
+        $client = new TestClient();
+        foreach (['tagContacts', 'untagContacts'] as $method) {
+            $client->http->json(200, ['tag' => ['id' => 2]]);
+            $client->tags->{$method}(name: 'VIP', contacts: [['id' => 1]], users: [['id' => 2]], leads: [['id' => 3]]);
+            $body = json_decode($client->http->lastRequest()->body, true);
+            self::assertSame(['name', 'contacts'], array_keys($body));
+        }
     }
 }

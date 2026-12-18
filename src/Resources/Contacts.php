@@ -59,11 +59,11 @@ final class Contacts extends ResourceBase
 
     public function batchCreate(mixed $contacts): mixed
     {
-        if (!is_array($contacts)) {
+        if (!is_array($contacts) || !array_is_list($contacts)) {
             throw new InvalidArgumentException('contacts must be an array');
         }
         $prepared = [];
-        foreach ($contacts as $key => $contact) {
+        foreach ($contacts as $contact) {
             if (
                 is_array($contact)
                 && array_key_exists('custom_properties', $contact)
@@ -71,9 +71,9 @@ final class Contacts extends ResourceBase
             ) {
                 $copy = $contact;
                 $copy['custom_properties'] = (object) [];
-                $prepared[$key] = $copy;
+                $prepared[] = $copy;
             } else {
-                $prepared[$key] = $contact;
+                $prepared[] = $contact;
             }
         }
 
