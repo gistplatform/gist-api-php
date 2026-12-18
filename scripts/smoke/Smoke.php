@@ -6,6 +6,7 @@ namespace Gist\Api\Smoke;
 
 use DateTimeImmutable;
 use DateTimeZone;
+use Gist\Api\ApiError;
 use Gist\Api\AuthenticationError;
 use Gist\Api\Client;
 use Gist\Api\ConnectionError;
@@ -148,7 +149,7 @@ final class Smoke
             if ($event[0] === 'SKIP') {
                 $lines[] = 'SKIP ' . $event[1] . ': ' . ($event[2] ?? '');
             } elseif ($event[0] === 'FAIL') {
-                $lines[] = 'FAIL ' . $event[1];
+                $lines[] = 'FAIL ' . $event[1] . ($event[2] === null ? '' : ' (HTTP ' . $event[2] . ')');
             } else {
                 $lines[] = 'OK   ' . $event[1];
             }
@@ -184,8 +185,8 @@ final class Smoke
         } catch (SkipSignal $skip) {
             $this->recordSkip($name, $skip->getMessage());
             return null;
-        } catch (Throwable) {
-            $this->recordFailure($name);
+        } catch (Throwable $error) {
+            $this->recordFailure($name, $error instanceof ApiError ? $error->status : null);
             return null;
         }
         $this->passed++;
@@ -212,11 +213,11 @@ final class Smoke
         });
     }
 
-    private function recordFailure(string $name): void
+    private function recordFailure(string $name, ?int $status = null): void
     {
         $this->failures++;
         $this->failedSteps[] = $name;
-        $this->events[] = ['FAIL', $name, null];
+        $this->events[] = ['FAIL', $name, $status === null ? null : (string) $status];
     }
 
     private function recordSkip(string $name, string $reason): void

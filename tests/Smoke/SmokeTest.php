@@ -236,7 +236,7 @@ final class SmokeTest extends TestCase
         [$code, $output] = $this->runMain($client, $key);
 
         self::assertSame(1, $code);
-        self::assertStringContainsString('FAIL teammates.list', $output);
+        self::assertStringContainsString('FAIL teammates.list (HTTP 500)', $output);
         self::assertStringNotContainsString($key, $output);
         self::assertStringNotContainsString($marker, $output);
         self::assertStringContainsString('counts: passed=', $output);
