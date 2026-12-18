@@ -17,7 +17,8 @@ final class Transport
 
     public readonly string $baseUrl;
 
-    private readonly string $accessToken;
+    /** @var \Closure(): string */
+    private readonly \Closure $authorization;
 
     private readonly float $openTimeout;
 
@@ -52,7 +53,9 @@ final class Transport
         ?callable $clock = null,
         ?callable $uniform = null,
     ) {
-        $this->accessToken = Validation::normalizeToken($accessToken);
+        // var_export bypasses __debugInfo and includes private property values.
+        $token = Validation::normalizeToken($accessToken);
+        $this->authorization = static fn (): string => 'Bearer ' . $token;
         $this->baseUrl = Validation::normalizeBaseUrl($baseUrl);
         $this->openTimeout = Validation::validateTimeout('open_timeout', $openTimeout);
         $this->readTimeout = Validation::validateTimeout('read_timeout', $readTimeout);
@@ -238,7 +241,7 @@ final class Transport
         }
 
         $headers = [
-            'Authorization' => 'Bearer ' . $this->accessToken,
+            'Authorization' => ($this->authorization)(),
             'Accept' => 'application/json',
             'User-Agent' => self::USER_AGENT . ' php/' . PHP_VERSION,
         ];

@@ -477,4 +477,15 @@ final class CompaniesTest extends TestCase
         self::assertSame('GET', $http->lastRequest()->method);
         self::assertSame('https://api.getgist.com/companies?page=2', $http->lastRequest()->url);
     }
+
+    public function testNumericDomainIsRejectedLocally(): void
+    {
+        $client = new TestClient();
+        $this->expectException(TypeError::class);
+        try {
+            $client->companies->findBy(domain: 5);
+        } finally {
+            self::assertSame(0, $client->http->requestCount());
+        }
+    }
 }

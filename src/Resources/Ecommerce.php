@@ -43,6 +43,11 @@ final class Ecommerce extends ResourceBase
         return $resource;
     }
 
+    public function __set(string $name, mixed $value): void
+    {
+        throw new \Error('Cannot write property ' . self::class . '::$' . $name);
+    }
+
     public function __isset(string $name): bool
     {
         return in_array($name, self::READERS, true);

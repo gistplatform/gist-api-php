@@ -297,4 +297,26 @@ final class ClientTest extends TestCase
         self::assertNotSame($client->contactNotes, $client->companyNotes);
         self::assertSame(0, $client->http->requestCount());
     }
+
+    public function testExportHidesCredentialsIncludingNestedResources(): void
+    {
+        $client = new Client('example-private-token');
+        foreach ([$client->companies, $client->ecommerce->stores, $client] as $object) {
+            self::assertStringNotContainsString('example-private-token', var_export($object, true));
+        }
+    }
+
+    public function testResourceReadersCannotBeOverwritten(): void
+    {
+        $client = new Client('tok');
+        foreach ([[$client, 'contacts'], [$client->ecommerce, 'stores']] as [$owner, $name]) {
+            $original = $owner->{$name};
+            try {
+                $owner->{$name} = new \stdClass();
+                self::fail('Resource assignment succeeded');
+            } catch (\Error) {
+                self::assertSame($original, $owner->{$name});
+            }
+        }
+    }
 }

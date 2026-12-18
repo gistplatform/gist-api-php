@@ -44,19 +44,4 @@ final class EcommerceCustomers extends ResourceBase
             'ecommerce_customer',
         );
     }
-
-    /**
-     * @param array<string, mixed> $body
-     * @return array<string, mixed>
-     */
-    private function normalizeAddressMaps(array $body): array
-    {
-        foreach (['billing_address', 'shipping_address'] as $field) {
-            if (array_key_exists($field, $body) && $body[$field] === []) {
-                $body[$field] = (object) [];
-            }
-        }
-
-        return $body;
-    }
 }

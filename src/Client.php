@@ -101,6 +101,11 @@ class Client
         return $this->resources[$name];
     }
 
+    public function __set(string $name, mixed $value): void
+    {
+        throw new \Error('Cannot write property ' . self::class . '::$' . $name);
+    }
+
     public function __isset(string $name): bool
     {
         return array_key_exists($name, self::RESOURCE_CLASSES);

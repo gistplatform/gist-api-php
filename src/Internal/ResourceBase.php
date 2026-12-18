@@ -236,4 +236,19 @@ abstract class ResourceBase
 
         return $body;
     }
+
+    /**
+     * @param array<string, mixed> $body
+     * @return array<string, mixed>
+     */
+    protected function normalizeAddressMaps(array $body): array
+    {
+        foreach (['billing_address', 'shipping_address'] as $field) {
+            if (is_array($body[$field] ?? null)) {
+                $body[$field] = (object) $body[$field];
+            }
+        }
+
+        return $body;
+    }
 }

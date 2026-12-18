@@ -275,4 +275,14 @@ final class EcommerceCustomersTest extends TestCase
         }
         self::assertSame(2, $http->requestCount());
     }
+
+    public function testNumericAddressKeysRemainObjectFields(): void
+    {
+        $client = new TestClient();
+        foreach (['customers' => 'ecommerce_customer', 'orders' => 'ecommerce_order'] as $resource => $key) {
+            $client->http->json(201, [$key => ['id' => 2]]);
+            $client->ecommerce->{$resource}->create(1, billing_address: ['0' => 'line'], shipping_address: ['city' => null]);
+            self::assertSame('{"billing_address":{"0":"line"},"shipping_address":{"city":null}}', $client->http->lastRequest()->body);
+        }
+    }
 }

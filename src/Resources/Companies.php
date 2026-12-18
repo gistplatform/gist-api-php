@@ -28,6 +28,9 @@ final class Companies extends ResourceBase
 
     public function findBy(mixed $externalId = null, mixed $domain = null): mixed
     {
+        if ($domain !== null && !is_string($domain)) {
+            throw new \TypeError('domain must be a string');
+        }
         $query = $this->requireExactlyOne(
             ['external_id' => $externalId, 'domain' => $domain],
             ['external_id', 'domain'],
