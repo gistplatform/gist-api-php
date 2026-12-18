@@ -2,11 +2,11 @@
 
 The official PHP client for the [Gist API](https://developers.getgist.com/): contacts, conversations, companies, notes, deals and pipelines, events, tags, subscription types, segments, forms, campaigns, teams and teammates, help center articles and collections, news, file uploads and ecommerce.
 
-The Composer package is `gistplatform/gist-api` and the namespace is `Gist\Api`. Version 1.0.0 is unreleased. The package requires PHP 8.1 or later and `ext-curl`, and has no runtime Composer dependencies.
+The Composer package is `gistplatform/gist-api` and the namespace is `Gist\Api`. The package requires PHP 8.1 or later and `ext-curl`, and has no runtime Composer dependencies.
 
 ## Installation
 
-Once version 1.0.0 is released and available on Packagist, add the package with Composer:
+Install [gistplatform/gist-api](https://packagist.org/packages/gistplatform/gist-api) with Composer.
 
 ```sh
 composer require gistplatform/gist-api
@@ -796,7 +796,7 @@ PHP 8.1 and later with `ext-curl`, with CI configured for PHP 8.1 and 8.6. PHP 8
 
 ## Upgrading
 
-There is no earlier PHP package to migrate from. Version 1.0.0 is the first release of `gistplatform/gist-api` (namespace `Gist\Api`); it is currently unreleased. The client follows the conventions of the 1.x Ruby and Python clients, using camelCase resource and method names, parent-first positional IDs, named lookup arguments and associative arrays for fields and results.
+There is no earlier PHP package to migrate from. Version 1.0.0 is the first release of `gistplatform/gist-api` (namespace `Gist\Api`). The client follows the conventions of the 1.x Ruby and Python clients, using camelCase resource and method names, parent-first positional IDs, named lookup arguments and associative arrays for fields and results.
 
 ## Development
 
@@ -826,11 +826,11 @@ Before any writes, the script must verify the credential against `tokenInfo()` a
 
 ## Releasing
 
-Version 1.0.0 is prepared but unreleased and has not been published. Do not push, merge, tag or publish without explicit owner authorization.
+Do not push, merge, tag or publish without explicit owner authorization.
 
 1. Check the archive contents and confirm the version in `Transport::USER_AGENT`, its tests and [CHANGELOG.md](CHANGELOG.md) matches the intended tag. Before tagging, date the changelog entry and remove pre-release wording from this README and the changelog. Packagist derives the version from Git tags, so leave the version field out of `composer.json`.
-2. Obtain owner approval before creating the GitHub repository or pushing changes. After CI passes, obtain approval to merge into `main`.
-3. With owner approval, connect `gistplatform/gist-api` to Packagist. Packagist imports tags automatically. Obtain explicit publication approval before pushing the matching tag (`v1.0.0`).
+2. Obtain owner approval before pushing changes. After CI passes, obtain approval to merge into `main`.
+3. Check the Packagist connection for `gistplatform/gist-api`. Packagist imports tags automatically. Obtain explicit publication approval before pushing the matching version tag.
 4. Verify the tagged release notes match `CHANGELOG.md` and that Packagist serves the expected archive (`composer.json`, `LICENSE`, `README.md`, `CHANGELOG.md`, `src/*.php`). Keep credentials, `vendor/`, archives and build output untracked.
 
 ## License
