@@ -282,4 +282,25 @@ final class PipelinesTest extends TestCase
 
         self::assertSame(1, $http->requestCount());
     }
+
+    public function testSuccessfulStatusWithMissingMarkerRaisesForEveryOperation(): void
+    {
+        $client = new TestClient();
+        foreach (['pipelines'] as $resource) {
+            foreach (['list', 'find', 'create', 'update', 'delete'] as $method) {
+                $args = [];
+                if (in_array($method, ['find', 'update', 'delete'], true)) {
+                    $args[] = 2;
+                }
+                $client->http->json(200, ['errors' => ['invalid']]);
+                try {
+                    $client->{$resource}->{$method}(...$args);
+                    self::fail("Missing error check for $resource $method");
+                } catch (\Gist\Api\UnprocessableEntityError $error) {
+                    self::assertSame(200, $error->status);
+                    self::assertSame('invalid', $error->getMessage());
+                }
+            }
+        }
+    }
 }

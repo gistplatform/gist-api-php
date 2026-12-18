@@ -341,35 +341,22 @@ final class NotesTest extends TestCase
         $http = new ScriptedHttpClient();
         $client = new TestClient('tok', http: $http);
 
-        try {
-            $client->companyNotes->find(null, 2);
-            self::fail('Expected InvalidArgumentException');
-        } catch (InvalidArgumentException $exception) {
-            self::assertSame('company_id is required', $exception->getMessage());
-        }
-        try {
-            $client->companyNotes->find(7, '.');
-            self::fail('Expected InvalidArgumentException');
-        } catch (InvalidArgumentException $exception) {
-            self::assertSame('id is invalid', $exception->getMessage());
-        }
-        try {
-            $client->companyNotes->create('.', body: 'Renewal');
-            self::fail('Expected InvalidArgumentException');
-        } catch (InvalidArgumentException $exception) {
-            self::assertSame('company_id is invalid', $exception->getMessage());
-        }
-        try {
-            $client->companyNotes->update(7, null, body: 'Renewal');
-            self::fail('Expected InvalidArgumentException');
-        } catch (InvalidArgumentException $exception) {
-            self::assertSame('id is required', $exception->getMessage());
-        }
-        try {
-            $client->companyNotes->delete(7, null);
-            self::fail('Expected InvalidArgumentException');
-        } catch (InvalidArgumentException $exception) {
-            self::assertSame('id is required', $exception->getMessage());
+        foreach ([[null, 'required'], ['.', 'invalid']] as [$invalid, $reason]) {
+            foreach (['list', 'create', 'find', 'update', 'delete'] as $method) {
+                $takesNoteId = in_array($method, ['find', 'update', 'delete'], true);
+                $cases = ['company_id' => $takesNoteId ? [$invalid, 2] : [$invalid]];
+                if ($takesNoteId) {
+                    $cases['id'] = [7, $invalid];
+                }
+                foreach ($cases as $field => $args) {
+                    try {
+                        $client->companyNotes->{$method}(...$args);
+                        self::fail("Missing validation for $method $field");
+                    } catch (InvalidArgumentException $exception) {
+                        self::assertSame("$field is $reason", $exception->getMessage());
+                    }
+                }
+            }
         }
 
         self::assertSame(0, $http->requestCount());
@@ -428,5 +415,26 @@ final class NotesTest extends TestCase
         self::assertSame($companyNotes, $client->companyNotes);
         self::assertNotSame($contactNotes, $companyNotes);
         self::assertSame(0, $http->requestCount());
+    }
+
+    public function testSuccessfulStatusWithMissingMarkerRaisesForEveryOperation(): void
+    {
+        $client = new TestClient();
+        foreach (['contactNotes', 'companyNotes'] as $resource) {
+            foreach (['list', 'find', 'create', 'update', 'delete'] as $method) {
+                $args = [7];
+                if (in_array($method, ['find', 'update', 'delete'], true)) {
+                    $args[] = 2;
+                }
+                $client->http->json(200, ['errors' => ['invalid']]);
+                try {
+                    $client->{$resource}->{$method}(...$args);
+                    self::fail("Missing error check for $resource $method");
+                } catch (\Gist\Api\UnprocessableEntityError $error) {
+                    self::assertSame(200, $error->status);
+                    self::assertSame('invalid', $error->getMessage());
+                }
+            }
+        }
     }
 }

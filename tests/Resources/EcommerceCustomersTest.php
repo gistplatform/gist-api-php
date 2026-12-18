@@ -285,4 +285,12 @@ final class EcommerceCustomersTest extends TestCase
             self::assertSame('{"billing_address":{"0":"line"},"shipping_address":{"city":null}}', $client->http->lastRequest()->body);
         }
     }
+
+    public function testUpdateSendsEmptyAddressMapsAsObjects(): void
+    {
+        $client = new TestClient();
+        $client->http->json(200, ['ecommerce_customer' => ['id' => 2]]);
+        $client->ecommerce->customers->update(1, 2, billing_address: [], shipping_address: []);
+        self::assertSame('{"billing_address":{},"shipping_address":{}}', $client->http->lastRequest()->body);
+    }
 }
