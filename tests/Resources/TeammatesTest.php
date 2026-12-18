@@ -108,6 +108,17 @@ final class TeammatesTest extends TestCase
         );
     }
 
+    public function testNumericEmailIsRejectedBeforeSending(): void
+    {
+        $client = new TestClient();
+        $this->expectException(\TypeError::class);
+        try {
+            $client->teammates->findBy(email: 123);
+        } finally {
+            self::assertSame(0, $client->http->requestCount());
+        }
+    }
+
     public function testRES_304_teammates_find_by_rejects_blank_email_before_io(): void
     {
         $client = new TestClient();

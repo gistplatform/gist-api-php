@@ -28,6 +28,10 @@ final class Teammates extends ResourceBase
     {
         $value = $this->requireNotBlank('email', $email);
 
+        if (!is_string($value)) {
+            throw new \TypeError('email must be a string');
+        }
+
         return $this->httpGet('/teammates', ['email' => $value], 'teammate');
     }
 }

@@ -217,4 +217,23 @@ abstract class ResourceBase
     {
         return sprintf('#<%s>', static::class);
     }
+
+    /**
+     * @param array<string, mixed> $body
+     * @return array<string, mixed>
+     */
+    protected function normalizeTranslations(array $body): array
+    {
+        $translations = $body['translations'] ?? null;
+        if (is_array($translations)) {
+            foreach ($translations as $locale => $translation) {
+                if ($translation === []) {
+                    $translations[$locale] = (object) [];
+                }
+            }
+            $body['translations'] = (object) $translations;
+        }
+
+        return $body;
+    }
 }

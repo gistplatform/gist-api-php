@@ -58,32 +58,4 @@ final class Articles extends ResourceBase
     {
         return $this->httpGet('/articles/settings', null, 'knowledgebase_setting');
     }
-
-    /**
-     * @param array<string, mixed> $body
-     * @return array<string, mixed>
-     */
-    private function normalizeTranslations(array $body): array
-    {
-        if (!array_key_exists('translations', $body)) {
-            return $body;
-        }
-        $translations = $body['translations'];
-        if (!is_array($translations)) {
-            return $body;
-        }
-        if ($translations === []) {
-            $body['translations'] = (object) [];
-
-            return $body;
-        }
-        foreach ($translations as $locale => $translation) {
-            if ($translation === []) {
-                $translations[$locale] = (object) [];
-            }
-        }
-        $body['translations'] = $translations;
-
-        return $body;
-    }
 }
