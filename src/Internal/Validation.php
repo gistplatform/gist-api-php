@@ -193,7 +193,10 @@ final class Validation
     {
         if ($attrs === null) {
             $result = [];
-        } elseif (is_array($attrs) && ($attrs === [] || !array_is_list($attrs))) {
+        } elseif (is_array($attrs)) {
+            if ($attrs !== [] && array_is_list($attrs)) {
+                throw new InvalidArgumentException('attributes must be an associative array');
+            }
             $result = [];
             foreach ($attrs as $key => $value) {
                 $result[(string) $key] = $value;

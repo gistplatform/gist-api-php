@@ -345,7 +345,7 @@ final class ClientTest extends TestCase
     public function testListCannotBeUsedAsAttributes(): void
     {
         $client = new TestClient();
-        $this->expectException(TypeError::class);
+        $this->expectException(InvalidArgumentException::class);
         try {
             $client->contacts->create(['ada@example.com']);
         } finally {

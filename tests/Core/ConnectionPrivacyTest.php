@@ -24,7 +24,9 @@ final class ConnectionPrivacyTest extends TestCase
             self::fail('Expected a refused connection');
         } catch (ConnectionError $error) {
             self::assertNotNull($error->getPrevious());
-            self::assertStringNotContainsString('offline-credential-probe', var_export($error, true));
+            foreach ([var_export($error, true), print_r($error, true), $error->getTraceAsString()] as $output) {
+                self::assertStringNotContainsString('offline-credential-probe', $output);
+            }
         } finally {
             if ($previous !== false) {
                 ini_set('zend.exception_ignore_args', $previous);
