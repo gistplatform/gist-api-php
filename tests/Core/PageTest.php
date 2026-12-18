@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Gist\Api\Tests\Core;
 
 use Gist\Api\ApiError;
-use Gist\Api\Error;
+use Gist\Api\GistError;
 use Gist\Api\Page;
 use Gist\Api\Tests\Support\Harness;
 use PHPUnit\Framework\TestCase;
@@ -470,7 +470,7 @@ final class PageTest extends TestCase
         }
     }
 
-    private function assertInvalidPaginationLink(string $link): Error
+    private function assertInvalidPaginationLink(string $link): GistError
     {
         $harness = new Harness();
         $harness->http->json(200, [
@@ -482,8 +482,8 @@ final class PageTest extends TestCase
 
         try {
             $page->nextPage();
-            self::fail('Expected Error');
-        } catch (Error $error) {
+            self::fail('Expected GistError');
+        } catch (GistError $error) {
             self::assertNotInstanceOf(ApiError::class, $error);
             self::assertStringContainsString('Invalid pagination link', $error->getMessage());
             self::assertSame(1, $harness->http->requestCount());

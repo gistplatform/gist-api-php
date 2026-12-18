@@ -131,11 +131,14 @@ final class CurlHttpClient implements HttpClient
                 $now = microtime(true);
                 $connectTime = (float) curl_getinfo($handle, CURLINFO_CONNECT_TIME_T);
                 $preTransferTime = (float) curl_getinfo($handle, CURLINFO_PRETRANSFER_TIME_T);
-                if (!$readStarted && $preTransferTime > 0.0) {
+                if (!$readStarted && ($preTransferTime > 0.0 || curl_getinfo($handle, CURLINFO_REQUEST_SIZE) > 0)) {
                     $readStarted = true;
                     $lastActivity = $now;
                 }
 
+                if ($active === 0) {
+                    break;
+                }
                 if ($readStarted) {
                     $elapsedRead = $now - $lastActivity;
                     if ($elapsedRead >= $request->readTimeout) {
@@ -167,13 +170,13 @@ final class CurlHttpClient implements HttpClient
                     $remaining = max(0.0, $request->openTimeout - $elapsedConnect);
                 }
 
-                if ($active && $remaining > 0.0) {
+                if ($remaining > 0.0) {
                     $selected = curl_multi_select($multi, min(0.02, $remaining));
                     if ($selected === -1) {
                         usleep(1000);
                     }
                 }
-            } while ($active !== 0);
+            } while (true);
 
             if ($failure === null) {
                 $curlCode = null;
@@ -194,7 +197,7 @@ final class CurlHttpClient implements HttpClient
                     }
                     $infoConnect = (float) curl_getinfo($handle, CURLINFO_CONNECT_TIME_T);
                     $infoPreTransfer = (float) curl_getinfo($handle, CURLINFO_PRETRANSFER_TIME_T);
-                    $failure = self::classifyCurlError($curlCode, $errorMessage, $infoConnect, $infoPreTransfer);
+                    $failure = self::classifyCurlError($curlCode, $errorMessage, $infoConnect, $infoPreTransfer, (int) curl_getinfo($handle, CURLINFO_REQUEST_SIZE));
                 }
             }
 
@@ -217,10 +220,11 @@ final class CurlHttpClient implements HttpClient
         string $message,
         float $connectTime,
         float $preTransferTime,
+        int $requestSize,
     ): TransportFailure {
         $lowerMessage = strtolower($message);
         $cause = new \RuntimeException($message);
-        $inRequestPhase = $connectTime > 0.0 || $preTransferTime > 0.0;
+        $inRequestPhase = $requestSize > 0 || $connectTime > 0.0 || $preTransferTime > 0.0;
         $isHostUnreachable = str_contains($lowerMessage, 'unreachable')
             || str_contains($lowerMessage, 'no route to host')
             || str_contains($lowerMessage, 'host is unreachable');
@@ -250,8 +254,7 @@ final class CurlHttpClient implements HttpClient
             return TransportFailure::hostUnreachable($cause, $inRequestPhase ? 'request' : 'connect');
         }
 
-        return $inRequestPhase
-            ? TransportFailure::request($cause)
-            : TransportFailure::connect($cause);
+        // An unclassified failure cannot prove a write was never sent.
+        return TransportFailure::request($cause);
     }
 }

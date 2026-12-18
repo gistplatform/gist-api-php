@@ -7,7 +7,7 @@ namespace Gist\Api;
 use Gist\Api\Internal\Response;
 use Gist\Api\Internal\Utf8;
 
-class ApiError extends Error
+class ApiError extends GistError
 {
     public readonly ?int $status;
 

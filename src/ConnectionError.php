@@ -6,7 +6,7 @@ namespace Gist\Api;
 
 use Gist\Api\Internal\Utf8;
 
-class ConnectionError extends Error
+class ConnectionError extends GistError
 {
     public readonly ?\Throwable $cause;
 

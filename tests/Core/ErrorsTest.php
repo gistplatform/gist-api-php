@@ -9,7 +9,7 @@ use Gist\Api\ApiError;
 use Gist\Api\AuthenticationError;
 use Gist\Api\BadRequestError;
 use Gist\Api\ConnectionError;
-use Gist\Api\Error;
+use Gist\Api\GistError;
 use Gist\Api\NotFoundError;
 use Gist\Api\PermissionError;
 use Gist\Api\RateLimitError;
@@ -22,10 +22,10 @@ final class ErrorsTest extends TestCase
 {
     public function testCORE_041_error_classes_form_expected_hierarchy(): void
     {
-        self::assertTrue(is_subclass_of(Error::class, \Exception::class));
-        self::assertTrue(is_subclass_of(ConnectionError::class, Error::class));
+        self::assertTrue(is_subclass_of(GistError::class, \Exception::class));
+        self::assertTrue(is_subclass_of(ConnectionError::class, GistError::class));
 
-        self::assertTrue(is_subclass_of(ApiError::class, Error::class));
+        self::assertTrue(is_subclass_of(ApiError::class, GistError::class));
 
         foreach ([
             BadRequestError::class,
@@ -36,7 +36,7 @@ final class ErrorsTest extends TestCase
             RateLimitError::class,
             ServerError::class,
         ] as $class) {
-            self::assertTrue(is_subclass_of($class, Error::class), $class);
+            self::assertTrue(is_subclass_of($class, GistError::class), $class);
             self::assertTrue(is_subclass_of($class, ApiError::class), $class);
         }
 

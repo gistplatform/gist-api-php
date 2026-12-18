@@ -7,7 +7,7 @@ namespace Gist\Api\Internal;
 use Gist\Api\ApiError;
 use Gist\Api\Client;
 use Gist\Api\ConnectionError;
-use Gist\Api\Error;
+use Gist\Api\GistError;
 use Gist\Api\RateLimitError;
 use InvalidArgumentException;
 
@@ -356,7 +356,7 @@ final class Transport
             || str_contains($link, '\\')
             || preg_match('/%(?![0-9A-Fa-f]{2})/', $link) === 1
         ) {
-            throw new Error('Invalid pagination link');
+            throw new GistError('Invalid pagination link');
         }
 
         $rest = $link;
@@ -364,11 +364,11 @@ final class Transport
         if (preg_match('~^([A-Za-z][A-Za-z0-9+.-]*):~', $rest, $matches) === 1) {
             $scheme = strtolower($matches[1]);
             if (!in_array($scheme, ['http', 'https'], true)) {
-                throw new Error('Invalid pagination link');
+                throw new GistError('Invalid pagination link');
             }
             $rest = substr($rest, strlen($matches[0]));
             if (!str_starts_with($rest, '//')) {
-                throw new Error('Invalid pagination link');
+                throw new GistError('Invalid pagination link');
             }
             $hasAuthority = true;
             $rest = substr($rest, 2);
@@ -419,27 +419,27 @@ final class Transport
     private function validateLinkAuthority(string $authority): void
     {
         if ($authority === '') {
-            throw new Error('Invalid pagination link');
+            throw new GistError('Invalid pagination link');
         }
         $atPosition = strrpos($authority, '@');
         if ($atPosition !== false) {
             $authority = substr($authority, $atPosition + 1);
         }
         if ($authority === '') {
-            throw new Error('Invalid pagination link');
+            throw new GistError('Invalid pagination link');
         }
 
         if ($authority[0] === '[') {
             $closing = strpos($authority, ']');
             if ($closing === false || $closing <= 1) {
-                throw new Error('Invalid pagination link');
+                throw new GistError('Invalid pagination link');
             }
             $remainder = substr($authority, $closing + 1);
             if ($remainder === '') {
                 return;
             }
             if ($remainder[0] !== ':') {
-                throw new Error('Invalid pagination link');
+                throw new GistError('Invalid pagination link');
             }
             $this->validateLinkPort(substr($remainder, 1));
 
@@ -447,12 +447,12 @@ final class Transport
         }
 
         if (substr_count($authority, ':') > 1) {
-            throw new Error('Invalid pagination link');
+            throw new GistError('Invalid pagination link');
         }
         if (str_contains($authority, ':')) {
             [$host, $port] = explode(':', $authority, 2);
             if ($host === '') {
-                throw new Error('Invalid pagination link');
+                throw new GistError('Invalid pagination link');
             }
             $this->validateLinkPort($port);
 
@@ -463,11 +463,11 @@ final class Transport
     private function validateLinkPort(string $port): void
     {
         if ($port === '' || preg_match('/^[0-9]+$/D', $port) !== 1) {
-            throw new Error('Invalid pagination link');
+            throw new GistError('Invalid pagination link');
         }
         $number = (int) $port;
         if ($number < 1 || $number > 65535) {
-            throw new Error('Invalid pagination link');
+            throw new GistError('Invalid pagination link');
         }
     }
 }
