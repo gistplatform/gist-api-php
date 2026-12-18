@@ -255,6 +255,22 @@ final class ClientTest extends TestCase
         self::assertArrayNotHasKey('Content-Type', $request->headers);
     }
 
+    public function testCORE_020_client_builds_each_resource_once_per_client(): void
+    {
+        $client = new TestClient();
+        $other = new TestClient();
+        foreach ([
+            'contacts', 'conversations', 'events', 'tags', 'subscriptionTypes',
+            'segments', 'forms', 'campaigns', 'teams', 'teammates',
+        ] as $name) {
+            self::assertIsObject($client->{$name});
+            self::assertSame($client->{$name}, $client->{$name});
+            self::assertNotSame($client->{$name}, $other->{$name});
+        }
+        self::assertSame(0, $client->http->requestCount());
+        self::assertSame(0, $other->http->requestCount());
+    }
+
     public function testCORE_021_client_exposes_remaining_resource_readers(): void
     {
         $client = new TestClient();
