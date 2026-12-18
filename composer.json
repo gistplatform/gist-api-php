@@ -1,0 +1,24 @@
+{
+    "name": "gistplatform/gist-api",
+    "description": "Official PHP client for the Gist public API",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.1",
+        "ext-curl": "*"
+    },
+    "require-dev": {
+        "phpstan/phpstan": "^2.4",
+        "phpunit/phpunit": "^10.5"
+    },
+    "autoload": {
+        "psr-4": {
+            "Gist\\Api\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Gist\\Api\\Tests\\": "tests/"
+        }
+    }
+}
