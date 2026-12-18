@@ -1,0 +1,836 @@
+# gist-api-php
+
+A dependency-free PHP client for the [Gist API](https://developers.getgist.com/): contacts, conversations, companies, notes, deals and pipelines, events, tags, subscription types, segments, forms, campaigns, teams and teammates, help center articles and collections, news, file uploads and ecommerce.
+
+The Composer package is `gistplatform/gist-api` and the namespace is `Gist\Api`. Version 1.0.0 is unreleased. The package requires PHP 8.1 or later and `ext-curl`, and has no runtime Composer dependencies.
+
+## Installation
+
+Once version 1.0.0 is released and available on Packagist, add the package with Composer:
+
+```sh
+composer require gistplatform/gist-api
+```
+
+Version 1.0.0 is currently unreleased and is not yet available from Packagist. The package requires PHP 8.1+ and `ext-curl`; development dependencies (`phpunit/phpunit` and `phpstan/phpstan`) are not installed in consumer projects.
+
+## Quick start
+
+```php
+<?php
+
+declare(strict_types=1);
+
+require __DIR__ . '/vendor/autoload.php';
+
+use Gist\Api\Client;
+
+$token = getenv('GIST_API_KEY');
+if ($token === false || $token === '') {
+    throw new RuntimeException('Set GIST_API_KEY to a Gist API key or OAuth token.');
+}
+$client = new Client(accessToken: $token);
+
+$contact = $client->contacts->create(email: 'ada@example.com', name: 'Ada Lovelace');
+echo $contact['id'], "\n"; // => 42
+
+foreach ($client->contacts->list(['per_page' => 50]) as $record) {
+    echo $record['email'], "\n";
+}
+```
+
+Resource methods return associative arrays with string keys: the API's JSON with its outer wrapper removed. List methods return a `Gist\Api\Page` (see [Pagination](#pagination)). Methods that take attributes accept an associative array, named arguments, or both; named arguments win on collision, and API fields pass straight through in their wire spelling. `(string) $client`, `var_dump($client)` and `print_r($client)` never include the access token.
+
+### Attributes and arrays
+
+- Attribute methods such as `contacts->create` and `conversations->update` accept one associative array, named arguments, or both: `$client->contacts->create(['email' => 'ada@example.com'], name: 'Ada')`. Named arguments override array entries with the same key.
+- Top-level attribute keys are sent as strings in insertion order. Nested arrays and objects pass through unchanged, and unknown keys are sent to the server rather than dropped locally (the server may ignore them).
+- Wire field names stay in their API spelling (`user_id`, `external_id`, `parent_collection_id`, `custom_properties`, `message_type`, and so on) when passed as named arguments. Fixed lookup and option parameters use camelCase (`findBy(userId: ...)`, `batchCreate(contacts: ...)`, `assets->upload(..., contentType: ...)`).
+- Query parameters for list methods are passed as one associative array, for example `$client->contacts->list(['page' => 2, 'per_page' => 10])`. `null` query entries are omitted; `false` and `0` are kept.
+- Arrays encode as JSON lists and associative arrays as JSON objects. Empty arrays in maps expected to be JSON objects (`custom_properties`, conversation `from`, form `fields`, event `properties`, translation maps and similar) are encoded as `{}`; explicit `null` values in request bodies are preserved.
+- The SDK never mutates the arrays or nested values you pass; merges, forced fields and copies operate on copies. Invalid attribute types or values are rejected locally before any request is sent.
+
+## Configuration
+
+`Gist\Api\Client` takes the following arguments (named or positional):
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `accessToken` | required | API key or OAuth access token. Raw tokens and `"Bearer <token>"` are both accepted; the client always sends `Authorization: Bearer <token>`. |
+| `baseUrl` | `'https://api.getgist.com'` | API base URL. Trailing slashes are stripped and a path prefix is preserved. Credentials, query strings, fragments and non-HTTP(S) URLs are rejected. |
+| `openTimeout` | `5` | Connection open timeout in seconds; must be a positive finite number. |
+| `readTimeout` | `30` | Response read timeout in seconds; must be a positive finite number. |
+| `maxRetries` | `2` | Extra attempts for retryable failures. Set to `0` to disable retries; accepts only nonnegative integers. |
+
+```php
+<?php
+
+use Gist\Api\Client;
+
+$client = new Client(
+    accessToken: 'your-token',
+    baseUrl: 'https://api.getgist.com',
+    openTimeout: 5,
+    readTimeout: 30,
+    maxRetries: 2,
+);
+```
+
+Invalid options (blank or malformed token, non-HTTP base URL or one with credentials, query or fragment, non-positive timeouts, negative `maxRetries`, or wrong types) raise `InvalidArgumentException` or `TypeError` before any I/O. The normalized URL is available as `$client->baseUrl`; the token has no public reader and is omitted from errors, logs and string dumps. Redirects are not followed: a 3xx response raises an `ApiError` with the actual status.
+
+## Authentication
+
+Use an API key from the Gist dashboard: [Settings → API key](https://app.getgist.com/projects/_/settings/api-key). API keys work on every endpoint (subject to key state and read-only level).
+
+OAuth access tokens work only on the resources an app's scopes cover; elsewhere the API returns `401` (`Gist\Api\AuthenticationError`).
+
+| Resource | OAuth token |
+| --- | --- |
+| `contacts`: `list`, `find`, `findBy`, `create`, `delete`, `deleteBy`, `batchCreate` | Yes |
+| `contacts`: `batchStatus`, `companies`, `addCompany`, `removeCompany` | No: API key only |
+| `conversations` (including `search`) | Yes |
+| `events->list` | Yes (`events->track` is API key only) |
+| `tags` | Yes |
+| `teams`, `teammates` | Yes |
+| `client->tokenInfo()` | Yes, with any valid token |
+| Everything else: `events->track`, subscription types, segments, forms, campaigns, companies, company properties, contact notes, company notes, pipelines, stages, deals, articles, collections, assets, news centers, news items, ecommerce | No: API key only |
+
+Read-only API keys allow GET requests and `conversations->search`; any other write raises `Gist\Api\PermissionError` (`403`). The API rate limit is 100 requests per 10 seconds per workspace. Requests over the limit return `429` (`Gist\Api\RateLimitError`); the client retries them as described under [Retries](#retries). Tokens are normalized once (`Bearer ` prefix trimmed, surrounding whitespace removed) and sent in a single `Authorization` header; credentials are never placed in query strings or exposed in errors or string dumps.
+
+## Contacts
+
+```php
+<?php
+
+// List contacts (accepts query params such as page, per_page, order, order_by)
+$contacts = $client->contacts->list(['per_page' => 50, 'page' => 1]);
+foreach ($contacts as $contact) {
+    echo $contact['email'], "\n";
+}
+
+// Find by id, email or userId
+$client->contacts->find(42);
+$client->contacts->findBy(email: 'ada@example.com');
+$client->contacts->findBy(userId: 'user-123');
+
+// Create or update (upsert) by id, email or user_id.
+// contacts->create is the only contact upsert; there is no update or createOrUpdate alias.
+$client->contacts->create(email: 'ada@example.com', name: 'Ada Lovelace');
+$client->contacts->create(id: 42, name: 'Ada Byron');
+$client->contacts->create(user_id: 'user-123', email: 'ada@example.com');
+
+// Delete by id, email or userId
+// Deletes run in the background: find can still return the contact for a few seconds
+$client->contacts->delete(42);
+$client->contacts->deleteBy(email: 'ada@example.com');
+$client->contacts->deleteBy(userId: 'user-123');
+
+// Batch create and check the import status
+$batch = $client->contacts->batchCreate(contacts: [
+    ['email' => 'ada@example.com'],
+    ['email' => 'grace@example.com'],
+]);
+$client->contacts->batchStatus($batch['batch_id']);
+```
+
+`contacts->create` matches an existing contact by `id`, then `user_id`, then `email`, updating it; otherwise it creates one. `findBy` and `deleteBy` take exactly one of `email:` or `userId:` and raise `InvalidArgumentException` otherwise; a missing, blank or dot `id` also raises `InvalidArgumentException`. `contacts->list` does not filter by `email` or `user_id` (the API treats those as a single-contact lookup); use `contacts->findBy`.
+
+Companies a contact belongs to:
+
+```php
+<?php
+
+// List the companies a contact belongs to
+$client->contacts->companies(42);
+// Add a company by id (or external_id:)
+$client->contacts->addCompany(42, id: 7);
+$client->contacts->addCompany(42, external_id: 'acme-1');
+// Remove a company from a contact
+$client->contacts->removeCompany(42, 7);
+```
+
+`contacts->batchCreate` requires the `contacts` array argument; the server rejects empty arrays or invalid elements. `batchStatus` returns the whole response body, including import `errors` when present.
+
+## Conversations
+
+```php
+<?php
+
+// List conversations (status, order, order_by, page, per_page,
+// updated_since, created_since, starting_after)
+$client->conversations->list(['status' => 'open', 'per_page' => 20, 'page' => 1]);
+$client->conversations->list([
+    'order' => 'asc',
+    'order_by' => 'updated_at',
+    'updated_since' => 1_700_000_000,
+]);
+$client->conversations->list(['starting_after' => 'opaque-cursor']);
+
+// Find, create and delete
+$id = 101;
+$client->conversations->find($id);
+$client->conversations->create(from: ['email' => 'ada@example.com'], body: 'Hello');
+$client->conversations->delete($id);
+
+// Close, snooze and reopen a conversation
+$client->conversations->update($id, state: 'closed', teammate_id: 9);
+$client->conversations->update($id, state: 'snoozed', snooze_until: 1_800_000_000, teammate_id: 9);
+$client->conversations->update($id, state: 'open', teammate_id: 9);
+
+// Messages and replies (message_type "reply" or "note")
+$client->conversations->messages($id, ['per_page' => 50]);
+$client->conversations->messages($id, ['with_notes' => true]); // include notes
+$client->conversations->reply(
+    $id,
+    message_type: 'reply',
+    from: ['type' => 'teammate', 'teammate_id' => 9],
+    body: 'Hi Ada!',
+);
+$client->conversations->reply(
+    $id,
+    message_type: 'note',
+    from: ['type' => 'teammate', 'teammate_id' => 9],
+    body: 'Follow up next week',
+);
+
+// Assignment and priority
+$client->conversations->assign($id, teammate_id: 9, assignee_id: 9, assignee_type: 'teammate');
+$client->conversations->unassign($id, teammate_id: 9); // sends assignee_id: null
+$client->conversations->prioritize($id, teammate_id: 9, priority: 'priority');
+
+// Conversation counts
+$client->conversations->counts();
+$client->conversations->teamCounts();
+$client->conversations->teammateCounts();
+
+// Tag and untag a message
+$client->conversations->tag($id, message_id: 500, tags: 'vip, trial');
+// Conversation tags are separate from contact tags: take tag_id from the
+// conversation's "tags", not from tags->list()
+$client->conversations->untag($id, message_id: 500, tag_id: 12);
+```
+
+`conversations->assign`/`unassign`/`prioritize` require an actor (`teammate_id`, `email` or bot `type`/`from`). `unassign` always sends `assignee_id: null`, overriding any caller value. `conversations->untag` is a DELETE request with a JSON body (`tag_id`, optional `message_id`).
+
+### Search
+
+```php
+<?php
+
+// Search conversations; list options (page, per_page, order, order_by, status,
+// updated_since, created_since, starting_after) go in the query
+$results = $client->conversations->search(
+    [['criteria' => [['key' => 'state', 'operator' => '=', 'value' => 'open']]]],
+    ['per_page' => 50],
+);
+
+// nextPage and autoPagingIter work and re-send the same filter_query body
+$results->nextPage();
+foreach ($results->autoPagingIter() as $conversation) {
+    echo $conversation['id'], "\n";
+}
+```
+
+The first argument is `filter_query`; see the API reference for [`filter_query`](https://developers.getgist.com/api/#search-conversations). Search is a POST whose page links re-POST the exact original JSON body (never GET); an empty result returns an empty page.
+
+## Events
+
+```php
+<?php
+
+// List events; event_type: "all" includes built-in events
+$client->events->list(['event_type' => 'all', 'per_page' => 50]);
+
+// Track an event
+$client->events->track(
+    event_name: 'Clicked Signup Button',
+    email: 'ada@example.com',
+    properties: ['plan' => 'pro'],
+);
+```
+
+`events->list` returns events with `id` and `name` only; without `event_type: 'all'` it lists custom events only. `events->track` accepts an identifier (`id`, `user_id` or `email`) and optional `properties` and `occurred_at`.
+
+## Tags
+
+```php
+<?php
+
+// List, create and rename tags
+$client->tags->list(['per_page' => 50]);
+$tag = $client->tags->create(name: 'VIP');
+$client->tags->update($tag['id'], name: 'VIP customers');
+
+// Tag contacts (creates the tag if needed); pass id: to use an existing tag
+$client->tags->tagContacts(name: 'VIP', contacts: [['email' => 'ada@example.com']]);
+$client->tags->tagContacts(id: 727, name: 'VIP', contacts: [['id' => 42], ['user_id' => 'user-123']]);
+
+// Remove a tag from contacts
+$client->tags->untagContacts(name: 'VIP', contacts: [['email' => 'ada@example.com']]);
+$client->tags->untagContacts(id: 727, name: 'VIP', contacts: [['id' => 42]]);
+
+// Delete a tag
+$client->tags->delete($tag['id']);
+```
+
+`tagContacts` and `untagContacts` require a nonblank `name` and a non-empty `contacts` array of contact-id maps; an omitted or `null` `id` is left out of the body. `untagContacts` adds `untag: true` to a copy of each contact, overriding any caller value and leaving the original arrays unchanged. `tags->create` sends only `name`; `tags->update` sends the positional `id` and `name`.
+
+## Subscription types
+
+```php
+<?php
+
+$client->subscriptionTypes->list();
+$client->subscriptionTypes->find(43);
+
+// Subscribe or unsubscribe a contact by email, user_id or contact_id
+$client->subscriptionTypes->subscribe(43, email: 'ada@example.com');
+$client->subscriptionTypes->subscribe(43, user_id: 'user-123');
+$client->subscriptionTypes->subscribe(43, contact_id: 42);
+$client->subscriptionTypes->unsubscribe(43, email: 'ada@example.com');
+```
+
+`subscribe` forces `subscribed_status: true` and `unsubscribe` forces `false`, overriding any caller value. Both return the whole response body (the contact payload) unchanged; they are API-key-only operations.
+
+## Segments
+
+```php
+<?php
+
+$client->segments->list(['page' => 1, 'per_page' => 20, 'include_count' => true]);
+$client->segments->find(7, ['include_count' => true]);
+```
+
+## Forms
+
+```php
+<?php
+
+$client->forms->list(['page' => 1, 'per_page' => 20]);
+$client->forms->find(42161287);
+$client->forms->submissions(42161287, [
+    'page' => 1,
+    'per_page' => 50,
+    'subscription_state' => 'active',
+]);
+$client->forms->subscribe(
+    42161287,
+    fields: ['name' => 'Ada', 'email' => 'ada@example.com'],
+);
+```
+
+`forms->find` looks up a form by query parameter (`GET /forms?form_id=...`); unknown or notification forms return `400 BadRequestError`. `forms->subscribe` returns the whole flat acknowledgement/redirect object (including `confirmation_pending`) unchanged; include `consent_to_process` when the form requires it. Form lists and submissions read pagination metadata from `page` (or `pages`).
+
+## Campaigns
+
+```php
+<?php
+
+$client->campaigns->list(['page' => 1, 'per_page' => 20]);
+$client->campaigns->find(39);
+$client->campaigns->subscribe(39, email: 'ada@example.com');
+$client->campaigns->subscribe(39, user_id: 'user-123');
+$client->campaigns->unsubscribe(3, email: 'jane@example.com');
+```
+
+`subscribe` and `unsubscribe` force `id` from the positional argument; `unsubscribe` also forces `unsubscribed: true`. Both return the whole response body (the server wraps it in `{"campaign": {...}}`) unchanged.
+
+## Teams
+
+```php
+<?php
+
+$client->teams->list();
+$client->teams->find(814865);
+```
+
+## Teammates
+
+```php
+<?php
+
+$client->teammates->list();
+$client->teammates->find(9539);
+$client->teammates->findBy(email: 'agent@example.com');
+```
+
+When no active teammate matches, `find` and `findBy` currently raise `Gist\Api\ServerError` (the API answers `500` instead of `404`) until the API is fixed.
+
+## Companies
+
+```php
+<?php
+
+// List companies (external_id and domain aren't filters: use findBy)
+$client->companies->list(['page' => 1, 'per_page' => 20]);
+
+// Find by id, externalId or domain
+$client->companies->find(7);
+$client->companies->findBy(externalId: 'acme-1');
+$client->companies->findBy(domain: 'acme.com');
+
+// Create or update: matches an existing company by external_id, then domain
+$client->companies->create(external_id: 'acme-1', name: 'Acme', domain: 'acme.com');
+
+// Update and delete
+$client->companies->update(7, name: 'Acme Inc');
+$client->companies->delete(7);
+
+// List a company's contacts
+$client->companies->contacts(7);
+
+// Company properties (custom fields)
+$client->companyProperties->list();
+$client->companyProperties->create(
+    name: 'Monthly Spend',
+    data_type: 'number',
+    description: 'MRR in USD',
+);
+```
+
+`companies->list` rejects `external_id` and `domain` locally with an error pointing to `companies->findBy`; `findBy` requires exactly one nonblank `externalId` or `domain`. `companies->contacts` returns a page of contacts. Company properties are not paginated.
+
+## Notes
+
+```php
+<?php
+
+// Notes on a contact
+$client->contactNotes->list(42, ['page' => 1]);
+
+// Create a note; author_id is a teammate id
+$client->contactNotes->create(42, content: 'Called about renewal', author_id: 9);
+
+// Find, update and delete a note
+$client->contactNotes->find(42, 5);
+$client->contactNotes->update(42, 5, content: 'Updated note');
+$client->contactNotes->delete(42, 5);
+```
+
+`$client->companyNotes` takes a company id the same way:
+
+```php
+<?php
+
+$client->companyNotes->list(7);
+$client->companyNotes->create(7, content: 'Renewal discussed', author_id: 9);
+$client->companyNotes->find(7, 5);
+$client->companyNotes->update(7, 5, content: 'Renewal confirmed');
+$client->companyNotes->delete(7, 5);
+```
+
+`contactNotes` and `companyNotes` are separate resource instances of the same note class bound to contacts and companies respectively. Both accept optional query params arrays in `list` (for example `['page' => 1, 'order' => 'asc']`) and use `content` as the note text field.
+
+## Pipelines and stages
+
+```php
+<?php
+
+// Pipelines
+$client->pipelines->list();
+$client->pipelines->find(3);
+$client->pipelines->create(
+    name: 'Sales',
+    stages: [
+        ['name' => 'Lead', 'probability' => 10],
+        ['name' => 'Won', 'probability' => 100],
+    ],
+);
+$client->pipelines->update(3, name: 'Sales');
+// Deleting a pipeline that still has deals raises Gist\Api\ApiError with status 409
+$client->pipelines->delete(3);
+
+// Stages belong to a pipeline
+$client->stages->list(3);
+$client->stages->find(3, 11);
+$client->stages->create(3, name: 'Demo', probability: 50);
+$client->stages->update(3, 11, name: 'Demo booked');
+$client->stages->delete(3, 11);
+```
+
+Creating a pipeline without `stages` uses the server's default open stages plus closed won/lost stages. Only `name` and `is_default: true` are applied on pipeline update. Deleting a non-default pipeline that still has deals returns `409` as a plain `Gist\Api\ApiError`; default pipelines and stages with deals have server-enforced restrictions.
+
+## Deals
+
+```php
+<?php
+
+// List deals (external_id isn't a filter: use findBy)
+$client->deals->list(['pipeline_id' => 3, 'status' => 'open']);
+
+// Find by id or externalId
+$client->deals->find(21);
+$client->deals->findBy(externalId: 'crm-21');
+
+// Create or update: matches an existing deal by external_id
+$client->deals->create(
+    external_id: 'crm-21',
+    name: 'Acme renewal',
+    stage_id: 11,
+    amount: 4990,
+);
+
+// Update and delete
+$client->deals->update(21, amount: 5000);
+$client->deals->delete(21);
+```
+
+`deals->list` rejects `external_id` locally with an error pointing to `deals->findBy`. Creating a deal requires `name` and `stage_id` unless it matches an existing deal by `external_id`; `amount` defaults to `0` on create. `deals->update` replaces contact links when `contact_ids` is given and merges `custom_properties` (a `null` value deletes a key).
+
+## Articles and collections
+
+```php
+<?php
+
+// Ids are the slug_id from the API responses
+$client->articles->list(['status' => 'published']);
+$client->articles->find('how-to-reset');
+$client->articles->search(['search_text' => 'refund']);
+$client->articles->settings();
+
+// Create, update and delete articles; parent_id is the collection's slug_id
+$client->articles->create(
+    parent_id: 'getting-started',
+    translations: [
+        'en' => [
+            'title' => 'Refunds',
+            'description' => 'How refunds work',
+            'html_text' => '<p>...</p>',
+            'status' => 'draft',
+            'author_id' => 9,
+        ],
+    ],
+);
+$client->articles->update(
+    'how-to-reset',
+    translations: [
+        'en' => [
+            'title' => 'Refund policy',
+            'html_text' => '<p>...</p>',
+            'status' => 'published',
+            'author_id' => 9,
+        ],
+    ],
+);
+$client->articles->delete('how-to-reset'); // removes every translation; => ['message' => ...]
+
+// Collections
+$client->collections->list();
+$client->collections->find('getting-started');
+$client->collections->create(
+    translations: ['en' => ['name' => 'Billing']],
+    parent_collection_id: 'getting-started',
+);
+// collections->update currently returns 500 from the API (fixed server-side separately)
+$client->collections->update('getting-started', translations: ['en' => ['name' => 'Getting started']]);
+$client->collections->delete('getting-started'); // => ['message' => ...]
+```
+
+Until the API is fixed:
+
+- `articles->list` without `status` returns only drafts; pass `'status' => 'published'` in the filters for published articles.
+- `articles->list(['collection_id' => ...])` raises `Gist\Api\ServerError` (`500`).
+- The page links of `articles->search` drop `search_text`, so `nextPage()` returns unfiltered results. Pass `'page'` yourself on each `search` call with the original `'search_text'`.
+
+## Assets
+
+```php
+<?php
+
+// Upload a file by path; the result has url, content_type and size
+$client->assets->upload('cover.png');
+
+// Or pass an open stream and contentType
+$file = fopen('cover.png', 'rb');
+if ($file === false) {
+    throw new RuntimeException('Unable to open cover.png');
+}
+try {
+    $client->assets->upload($file, contentType: 'image/png');
+} finally {
+    fclose($file);
+}
+```
+
+The API accepts JPEG, PNG, GIF and WebP files up to 5 MB. `assets->upload` accepts a path string, `SplFileInfo`, or readable stream, reads it once into memory, and sends a single sanitized `multipart/form-data` `file` part. The SDK closes paths it opens itself and never closes or rewinds a stream you pass. Optional `filename:` and `contentType:` override the defaults (basename of the path/stream path or `upload`, and `application/octet-stream`). Uploads are POSTs: a 503 or other server error is not retried; safe retries (429 or pre-connection failures) reuse the identical multipart bytes.
+
+## News
+
+```php
+<?php
+
+// News centers
+$client->newsCenters->list();
+$client->newsCenters->find(1);
+
+// News items in a news center
+$client->newsItems->list(1, ['status' => 'live']);
+$client->newsItems->find(1, 4);
+// cover_image_url can be an assets->upload URL
+$client->newsItems->create(
+    1,
+    author_id: 9,
+    status: 'draft',
+    translations: ['en' => ['title' => 'New reports', 'content' => '<p>...</p>']],
+);
+$client->newsItems->update(1, 4, translations: ['en' => ['title' => 'Updated reports']]);
+$client->newsItems->delete(1, 4);
+```
+
+News item translations map locale codes to `title`, optional `content`/`excerpt`; `labels` are matched against existing news center labels and never created. Deletes return `['message' => ...]`.
+
+## Ecommerce
+
+```php
+<?php
+
+// $client->ecommerce groups the ecommerce resources. Stores are identified by
+// the store_id the API returns; customers, products, variants, categories and
+// orders by the ids you send when you create them. Only stores can be listed,
+// and only carts can be deleted.
+$store = $client->ecommerce->stores->create(
+    name: 'Acme Store',
+    domain: 'https://shop.acme.com',
+    currency_code: 'USD',
+);
+$storeId = $store['store_id'];
+$client->ecommerce->stores->list();
+$client->ecommerce->stores->find($storeId);
+$client->ecommerce->stores->update($storeId, name: 'Acme');
+
+$client->ecommerce->customers->create(
+    $storeId,
+    customer_id: 'c1',
+    email_address: 'ada@example.com',
+    first_name: 'Ada',
+);
+$client->ecommerce->customers->find($storeId, 'c1');
+$client->ecommerce->customers->update($storeId, 'c1', last_name: 'Lovelace');
+
+$client->ecommerce->categories->create($storeId, category_id: 'cat1', name: 'Widgets');
+$client->ecommerce->categories->find($storeId, 'cat1');
+$client->ecommerce->categories->update($storeId, 'cat1', name: 'Widgets and gadgets');
+
+$client->ecommerce->products->create($storeId, product_id: 'p1', title: 'Widget', price: 1000);
+$client->ecommerce->products->find($storeId, 'p1');
+$client->ecommerce->products->update($storeId, 'p1', price: 1200);
+
+$client->ecommerce->variants->create(
+    $storeId,
+    'p1',
+    product_variant_id: 'v1',
+    title: 'Large widget',
+    price: 1200,
+);
+$client->ecommerce->variants->find($storeId, 'p1', 'v1');
+$client->ecommerce->variants->update($storeId, 'p1', 'v1', price: 1300);
+
+$lineItems = [
+    ['product_id' => 'p1', 'product_variant_id' => 'v1', 'quantity' => 1, 'price' => 1200],
+];
+
+// Create or replace the customer's active cart, then remove it
+$client->ecommerce->carts->create(
+    $storeId,
+    'c1',
+    currency_code: 'USD',
+    order_total: 1200,
+    line_items: $lineItems,
+    checkout_url: 'https://shop.acme.com/cart',
+);
+$client->ecommerce->carts->delete($storeId, 'c1');
+
+// Orders need processed_at; updates must send line_items too
+$client->ecommerce->orders->create(
+    $storeId,
+    order_id: 'o1',
+    customer_id: 'c1',
+    currency_code: 'USD',
+    order_total: 1200,
+    financial_status: 'pending',
+    processed_at: '2026-12-18T10:00:00',
+    line_items: $lineItems,
+);
+$client->ecommerce->orders->update(
+    $storeId,
+    'o1',
+    financial_status: 'paid',
+    line_items: $lineItems,
+);
+```
+
+Stores are matched by domain (creating a store for an existing domain updates it). Customer `create` upserts by `customer_id`; `billing_address` and `shipping_address` are unrestricted maps. Categories and products validate `category_id` and `product_id` references; `orders->update` still requires `line_items`. All ecommerce operations are API-key-only.
+
+## Workspace
+
+```php
+<?php
+
+$client->tokenInfo();
+// => ['workspace_id' => 'abcd1234', 'token_type' => 'api_key', 'expires_in' => 0]
+```
+
+`tokenInfo()` returns the whole `GET /token/info` object, including `workspace_id`; a 200 errors body without `workspace_id` raises `Gist\Api\UnprocessableEntityError`.
+
+## Pagination
+
+List methods return a `Gist\Api\Page`, which wraps the records from **one page**. `Page` implements `Countable` and `IteratorAggregate` (`foreach`, `count()`, `iterator_to_array()`) and exposes public readonly `records` and `pages` arrays plus `size()`, `isEmpty()`, `toArray()`, `hasNextPage()`, `nextPage()` and `autoPagingIter()`. Pagination metadata is read from `pages` and falls back to `page` when present; ordinary iteration, `count()` and reading `pages` never make a request.
+
+```php
+<?php
+
+$page = $client->contacts->list(['per_page' => 2]);
+
+foreach ($page as $contact) {
+    echo $contact['email'], "\n";
+}
+$page->size();
+$page->hasNextPage(); // => true or false
+$nextPage = $page->nextPage(); // => another Gist\Api\Page, or null
+
+// Iterate over every page (follows pages['next'] until there is no next page)
+foreach ($page->autoPagingIter() as $contact) {
+    echo $contact['email'], "\n";
+}
+
+// Materialise all records; autoPagingIter() is a lazy Generator
+$allContacts = iterator_to_array($page->autoPagingIter(), false);
+```
+
+`nextPage()` returns `null` when there is no usable `next` link or fetches exactly one page and returns a new `Page` with the same records key and request method/body. `autoPagingIter()` is lazy, starts with the current page's records, keeps the request method and original JSON body (so `conversations->search` re-POSTs rather than using GET) and stops when a next link repeats a link already followed. Followed links use only their path and query against the configured `baseUrl` origin (preserving any base path prefix once); malformed or unsupported schemes are rejected with `Gist\Api\GistError` before any request, so the token is never sent to a foreign host. Unpaginated list endpoints still return a `Page` with empty pagination metadata and `hasNextPage()` false.
+
+### Conversations cursor
+
+`conversations->list` accepts `starting_after` for cursor pagination. Send the same `order` and `order_by` with every request; cursors only work with `order_by` `updated_at` or `created_at`. When more rows exist, `pages` contains `starting_after` (and a `next` link):
+
+```php
+<?php
+
+$params = ['order' => 'asc', 'order_by' => 'updated_at', 'updated_since' => 1_700_000_000];
+while (true) {
+    $conversations = $client->conversations->list($params);
+    foreach ($conversations as $conversation) {
+        echo $conversation['id'], "\n";
+    }
+
+    $cursor = $conversations->pages['starting_after'] ?? null;
+    if (!is_string($cursor) || $cursor === '') {
+        break;
+    }
+
+    $params['starting_after'] = $cursor;
+}
+```
+
+`nextPage()` and `autoPagingIter()` also work for conversations because they follow the `pages['next']` link, which already carries the cursor. Invalid or mismatched cursor queries return `400 BadRequestError`.
+
+## Errors
+
+All SDK errors inherit from `Gist\Api\GistError` (which extends `\Exception`).
+
+| Class | HTTP status | Notes |
+| --- | --- | --- |
+| `Gist\Api\GistError` | — | Base class for all SDK errors. |
+| `Gist\Api\ApiError` | any non-2xx, or 2xx invalid JSON/errors body | Base API error class; other statuses raise it directly. Exposes `status`, `headers` (lowercase keys), `body`, `errors`, `apiCode` and `getMessage()`. |
+| `Gist\Api\BadRequestError` | 400 | |
+| `Gist\Api\AuthenticationError` | 401 | Invalid token, or an OAuth token on a resource it cannot access. |
+| `Gist\Api\PermissionError` | 403 | |
+| `Gist\Api\NotFoundError` | 404 | |
+| `Gist\Api\UnprocessableEntityError` | 422, or 2xx with `errors` | Also raised when the API answers HTTP 200 (or another 2xx) with an `errors` body instead of the expected record; `status` retains the actual 2xx status. |
+| `Gist\Api\RateLimitError` | 429 | Adds `limit` and `resetAt` (from `X-RateLimit-Limit` and `X-RateLimit-Reset`; `resetAt` is a `DateTimeImmutable` or `null`). |
+| `Gist\Api\ServerError` | 5xx | |
+| `Gist\Api\ConnectionError` | — | Timeouts, refused connections, DNS and TLS failures; the original exception is available as `cause` (and `getPrevious()`). |
+
+The API error code is exposed as `$e->apiCode`, separate from PHP's integer exception code (`$e->getCode()`). Error message extraction prefers structured `errors` entries, then string `errors`, `message` and `error` fields, falling back to `HTTP <status>` (or `The API returned errors with HTTP <status>` for 2xx error bodies). Error bodies that are not JSON are kept raw in `body`; non-object error bodies have no structured fields.
+
+Some API failures come back as HTTP 200 with a body like `{"errors": ["Something went wrong. Please try again later."]}`. When a method expects a record (or a list) and gets that instead, it raises `Gist\Api\UnprocessableEntityError` with the first error message, or `The API returned errors with HTTP 200` when the body has none. Whole-body methods (`contacts->batchStatus`, `subscriptionTypes->subscribe`/`unsubscribe`, `forms->subscribe`, `campaigns->subscribe`/`unsubscribe`) return such a body unchanged. A 2xx response with invalid JSON raises `Gist\Api\ApiError`; an empty 2xx response returns `null`.
+
+Misuse raises `InvalidArgumentException` (invalid values such as a missing or blank `id`, a dot path id, `findBy` with zero or two identifiers, or invalid client options) or `TypeError` (wrong types); these are not `Gist\Api\GistError` exceptions.
+
+```php
+<?php
+
+use Gist\Api\ApiError;
+use Gist\Api\ConnectionError;
+use Gist\Api\NotFoundError;
+use Gist\Api\RateLimitError;
+
+try {
+    $client->contacts->find(42);
+} catch (NotFoundError $e) {
+    echo "Contact not found (HTTP {$e->status}): {$e->getMessage()}\n";
+} catch (RateLimitError $e) {
+    $resetAt = $e->resetAt?->format(DATE_ATOM) ?? 'unknown';
+    echo "Rate limited; limit=" . ($e->limit ?? 'unknown') . " reset_at={$resetAt}\n";
+} catch (ApiError $e) {
+    $code = is_scalar($e->apiCode) ? (string) $e->apiCode : 'none';
+    echo "API error (HTTP {$e->status}): {$e->getMessage()} code={$code}\n";
+} catch (ConnectionError $e) {
+    $cause = $e->cause !== null ? $e->cause::class : 'none';
+    echo "Could not reach Gist: {$e->getMessage()} (caused by {$cause})\n";
+}
+```
+
+## Retries
+
+The client makes up to `maxRetries` extra attempts (default `2`; `0` disables retries), sharing one attempt budget across all retry reasons:
+
+- **429 on any method** waits until the `X-RateLimit-Reset` timestamp (at most 10 seconds) when it is in the future; without that header, or when the timestamp is in the past, it uses the exponential fallback (1 second, 2 seconds, and so on, capped at 10 seconds). Rate-limited requests do not execute, so writes are safe to retry.
+- **Connection never established** (open timeout, refused connection, DNS failure, unreachable host) on any method retries with backoff `0.5 s × 2^attempt` plus up to 25% jitter, capped at 10 seconds.
+- **GET only** retries failures after the connection is open (read timeouts, connection resets, malformed or truncated responses, TLS errors after connect) and `502`, `503` or `504` responses.
+- **TLS failures while connecting** (for example a certificate that fails verification) are never retried.
+- **POST, PATCH and DELETE are never retried** after the request may have reached the server. `500` and other `4xx` responses are never retried (except `429`). A `503` on POST/PATCH/DELETE (including conversation search and uploads) makes exactly one request. 2xx invalid JSON, 2xx error bodies and 3xx responses are never retried.
+- Hidden transport retries are disabled: each attempt uses a fresh cURL handle with redirects disabled and TLS verification enabled. Timeouts use the configured `openTimeout` and `readTimeout`. Safe retries reuse the exact request bytes, including multipart upload bodies.
+
+After the last attempt the final error is raised (`Gist\Api\ApiError` subclass, or `Gist\Api\ConnectionError` with its `cause`).
+
+## Thread safety
+
+One `Gist\Api\Client` can be shared across threads. Resource objects are built once per client and returned as the same instances, and they hold no per-request mutable state. Each request creates its own cURL handle and a fresh connection; there is no connection pooling or shared request state. Tokens and configuration are isolated per client instance.
+
+## PHP versions
+
+PHP 8.1 and later with `ext-curl`, tested in CI on PHP 8.1 and the latest stable PHP (currently 8.6). PHP 8.1 is supported even though upstream has reached end of life. The package has no runtime Composer dependencies and uses cURL directly (`ext-curl`); development tooling is PHPUnit `^10.5` and PHPStan `^2.4` at maximum level.
+
+## Upgrading
+
+There is no earlier PHP package to migrate from. Version 1.0.0 is the first release of `gistplatform/gist-api` (namespace `Gist\Api`); it is currently unreleased. The client follows the conventions of the 1.x Ruby and Python clients, using camelCase resource and method names, parent-first positional IDs, named lookup arguments and associative arrays for fields and results.
+
+## Development
+
+Run from the SDK checkout with PHP, `ext-curl` and Composer:
+
+```sh
+composer install
+composer validate --strict
+vendor/bin/phpunit --log-junit build/junit.xml
+vendor/bin/phpstan analyse
+php scripts/parity.php /path/to/contract.md
+composer archive --format=zip --dir=/tmp
+```
+
+- `vendor/bin/phpunit --log-junit build/junit.xml` runs the offline PHPUnit tests and writes the JUnit report to `build/junit.xml`. Automated tests never call the live API.
+- `php scripts/parity.php` checks callable PHP operations and executed PHPUnit cases against the coverage manifest (`scripts/parity/manifest.json`). It reads `build/junit.xml` by default; pass `--junit=PATH` to use another report. When given the path to the shared SDK contract, it also verifies the manifest against the contract; without it, CI verifies the manifest and executed PHPUnit report alone. The manifest covers 130 operations and 442 named cases.
+- `composer archive --format=zip --dir=/tmp` builds the distribution archive. Inspect it before release: it should contain only `composer.json`, `LICENSE`, `README.md`, `CHANGELOG.md` and `src/*.php` (development files, tests, scripts and dotfiles are export-ignored). Install the archive in a clean Composer consumer project with `ext-curl` and no development dependencies to verify autoloading, package identity, MIT license and version.
+- CI runs Composer validation, PHPUnit with the JUnit report, PHPStan at maximum level, the parity check and an archive contents check on PHP 8.1 and the latest stable PHP.
+
+`scripts/smoke.php` is a manual smoke test against a live API, for the authorized demo workspace only. It creates, updates and deletes records across most resources (contacts, conversations, tags, companies, deals, pipelines, notes, draft articles and news items) and adds ecommerce records and an uploaded image that the API cannot delete, so it writes live data: never run it in CI and never use an internal production key. Supply only the authorized demo credential for that process and never print secrets or log raw payloads:
+
+```sh
+GIST_API_KEY=your-api-key php scripts/smoke.php
+```
+
+Before any writes, the script must verify the credential against `tokenInfo()` and confirm the workspace is the authorized demo workspace; abort if the workspace does not match.
+
+## Releasing
+
+Version 1.0.0 is prepared but unreleased and has not been published. Do not push, merge, tag or publish without explicit owner authorization.
+
+1. Check `CHANGELOG.md`, package contents and version before release. Update the `## 1.0.0 (unreleased)` section to the release date when authorized (see [CHANGELOG.md](CHANGELOG.md)). `composer.json` intentionally has no `version` field; Packagist derives versions from git tags.
+2. Merge the release change to the default branch (`main`) after CI passes.
+3. Ask the owner to create/approve the GitHub repository, connect `gistplatform/gist-api` on Packagist (setup is one-time and requires the owner's Packagist account) and push a tag matching the version (`v1.0.0`). Once connected, Packagist imports tags automatically and updates on future tags, so tagging is a publication action.
+4. Verify the tagged release notes match `CHANGELOG.md` and that Packagist serves the expected archive (`composer.json`, `LICENSE`, `README.md`, `CHANGELOG.md`, `src/*.php`). Keep credentials, `vendor/`, archives and build output untracked.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
