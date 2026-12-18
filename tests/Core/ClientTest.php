@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Gist\Api\Tests\Core;
 
 use Gist\Api\Client;
+use Gist\Api\Resources;
 use Gist\Api\Tests\Support\ScriptedHttpClient;
 use Gist\Api\Tests\Support\TestClient;
 use Gist\Api\UnprocessableEntityError;
@@ -252,5 +253,32 @@ final class ClientTest extends TestCase
         self::assertSame('application/json', $request->headers['Accept'] ?? null);
         self::assertSame('gist-api-php/1.0.0 php/' . PHP_VERSION, $request->headers['User-Agent'] ?? null);
         self::assertArrayNotHasKey('Content-Type', $request->headers);
+    }
+
+    public function testCORE_021_client_exposes_remaining_resource_readers(): void
+    {
+        $client = new TestClient();
+        $readers = [
+            'companies' => Resources\Companies::class,
+            'companyProperties' => Resources\CompanyProperties::class,
+            'contactNotes' => Resources\Notes::class,
+            'companyNotes' => Resources\Notes::class,
+            'pipelines' => Resources\Pipelines::class,
+            'stages' => Resources\Stages::class,
+            'deals' => Resources\Deals::class,
+            'articles' => Resources\Articles::class,
+            'collections' => Resources\Collections::class,
+            'assets' => Resources\Assets::class,
+            'newsCenters' => Resources\NewsCenters::class,
+            'newsItems' => Resources\NewsItems::class,
+            'ecommerce' => Resources\Ecommerce::class,
+        ];
+
+        foreach ($readers as $name => $class) {
+            self::assertInstanceOf($class, $client->{$name});
+            self::assertSame($client->{$name}, $client->{$name});
+        }
+        self::assertNotSame($client->contactNotes, $client->companyNotes);
+        self::assertSame(0, $client->http->requestCount());
     }
 }
