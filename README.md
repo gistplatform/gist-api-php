@@ -530,8 +530,6 @@ $client->collections->delete('getting-started'); // => ['message' => ...]
 
 Until the API is fixed:
 
-- `articles->list` without `status` returns only drafts; pass `'status' => 'published'` in the filters for published articles.
-- `articles->list(['collection_id' => ...])` raises `Gist\Api\ServerError` (`500`).
 - The page links of `articles->search` drop `search_text`, so `nextPage()` returns unfiltered results. Pass `'page'` yourself on each `search` call with the original `'search_text'`.
 
 ## Assets
