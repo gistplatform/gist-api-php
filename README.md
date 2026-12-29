@@ -1,6 +1,6 @@
 # gist-api-php
 
-The official PHP client for the [Gist API](https://developers.getgist.com/): contacts, conversations, companies, notes, deals and pipelines, events, tags, subscription types, segments, forms, campaigns, teams and teammates, help center articles, collections, help center contents and article redirects, news, file uploads and ecommerce.
+The official PHP client for the [Gist API](https://developers.getgist.com/): contacts, conversations, companies, notes, deals and pipelines, events, tags, subscription types, segments, forms, campaigns, teams and teammates, help center articles, collections, help center contents and article redirects, tickets, news, file uploads and ecommerce.
 
 The Composer package is `gistplatform/gist-api` and the namespace is `Gist\Api`. The package requires PHP 8.1 or later and `ext-curl`, and has no runtime Composer dependencies.
 
@@ -92,6 +92,7 @@ OAuth access tokens work only on the resources an app's scopes cover; elsewhere 
 | `events->list` | Yes (`events->track` is API key only) |
 | `tags` | Yes |
 | `teams`, `teammates` | Yes |
+| `ticketTypes`, `ticketStates`, `tickets` | Yes, with the `read_tickets` scope |
 | `client->tokenInfo()` | Yes, with any valid token |
 | Everything else: `events->track`, subscription types, segments, forms, campaigns, companies, company properties, contact notes, company notes, pipelines, stages, deals, articles, collections, help center contents, article redirects, assets, news centers, news items, ecommerce | No: API key only |
 
@@ -577,6 +578,51 @@ $client->articleRedirects->delete(8); // => ['id' => 8, 'deleted' => true]
 
 These endpoints require a workspace API key; OAuth tokens are rejected. Read-only keys can list and find redirects but cannot create, update or delete them. `update` accepts only destination fields (`target_type`, `target_id`, `anchor`), and `delete` returns the whole `['id' => ..., 'deleted' => true]` body rather than a wrapped redirect.
 
+## Tickets
+
+```php
+<?php
+
+// Ticket definitions (single page; archived: true selects archived types)
+$client->ticketTypes->list();
+$client->ticketTypes->list(['archived' => true]);
+$client->ticketTypes->find(7);
+$client->ticketTypes->find(7, ['archived' => true]);
+$client->ticketStates->list(); // includes archived states
+
+// List and find tickets (kind: customer or internal)
+$tickets = $client->tickets->list([
+    'kind' => 'internal',
+    'page' => 1,
+    'per_page' => 50,
+    'order_by' => 'updated_at',
+    'order' => 'desc',
+]);
+foreach ($tickets as $ticket) {
+    echo $ticket['title'], "\n";
+}
+$client->tickets->find(7);
+
+// Follow an opaque cursor (including ascending updated_at cursors with a .bound suffix)
+$first = $client->tickets->list([
+    'kind' => 'internal',
+    'order_by' => 'updated_at',
+    'order' => 'asc',
+    'per_page' => 50,
+]);
+$next = $first->nextPage(); // follows pages.next, or returns null on the final page
+// Or pass pages.starting_after to the next list call
+$client->tickets->list([
+    'kind' => 'internal',
+    'order_by' => 'updated_at',
+    'order' => 'asc',
+    'per_page' => 50,
+    'starting_after' => $first->pages['starting_after'],
+]);
+```
+
+`ticketTypes->list`, `ticketTypes->find`, `ticketStates->list`, `tickets->list` and `tickets->find` require the `read_tickets` OAuth scope or a workspace API key (read-only keys can read). `ticketTypes` and `ticketStates` are single-page lists with no pagination metadata. `tickets->list` returns a `Gist\Api\Page`; an empty result comes back as `{"tickets":{}}` and an empty page. `per_page` defaults to 50 and is capped at 150; `sort` or `order_by` accepts `updated_at` or `created_at` and `order` accepts `asc` or `desc`. Cursor pages return `pages['starting_after']` and `pages['next']`; `nextPage()` and `autoPagingIter()` follow `pages['next']` and preserve cursor suffixes and filters. When tickets are unavailable for the workspace, these reads return `404` (`Gist\Api\NotFoundError`).
+
 ## Assets
 
 ```php
@@ -855,7 +901,7 @@ composer archive --format=zip --dir=/tmp
 ```
 
 - `vendor/bin/phpunit --log-junit build/junit.xml` runs the offline PHPUnit tests and writes the JUnit report to `build/junit.xml`. Automated tests never call the live API.
-- `php scripts/parity.php` checks callable PHP operations and executed PHPUnit cases against the coverage manifest (`scripts/parity/manifest.json`). It reads `build/junit.xml` by default; pass `--junit=PATH` to use another report. When given the path to the shared SDK contract, it also verifies the manifest against the contract; without it, CI verifies the manifest and executed PHPUnit report alone. The manifest covers 139 operations and 460 named cases.
+- `php scripts/parity.php` checks callable PHP operations and executed PHPUnit cases against the coverage manifest (`scripts/parity/manifest.json`). It reads `build/junit.xml` by default; pass `--junit=PATH` to use another report. When given the path to the shared SDK contract, it also verifies the manifest against the contract; without it, CI verifies the manifest and executed PHPUnit report alone. The manifest covers 144 operations and 470 named cases.
 - `composer archive --format=zip --dir=/tmp` builds the distribution archive. Inspect it before release: it should contain only `composer.json`, `LICENSE`, `README.md`, `CHANGELOG.md` and `src/*.php` (development files, tests, scripts and dotfiles are export-ignored). Install the archive in a clean Composer consumer project with `ext-curl` and no development dependencies to verify autoloading, package identity, MIT license and version.
 - CI runs Composer validation, PHPUnit with the JUnit report, PHPStan at maximum level, the parity check and an archive contents check on PHP 8.1 and the latest stable PHP.
 

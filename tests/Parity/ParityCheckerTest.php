@@ -177,7 +177,19 @@ final class ParityCheckerTest extends TestCase
             'help_center.contents',
             'help_center.update_contents',
         ];
-        $expectedOperations = array_merge($baseOperations, $articleRedirectOperations, $collectionContentOperations);
+        $ticketReadOperations = [
+            'ticket_types.list',
+            'ticket_types.find',
+            'ticket_states.list',
+            'tickets.list',
+            'tickets.find',
+        ];
+        $expectedOperations = array_merge(
+            $baseOperations,
+            $articleRedirectOperations,
+            $collectionContentOperations,
+            $ticketReadOperations
+        );
         $articleRedirectCases = [
             'RES-311',
             'RES-312',
@@ -200,16 +212,29 @@ final class ParityCheckerTest extends TestCase
             'RES-327',
             'RES-328',
         ];
+        $ticketReadCases = [
+            'RES-329',
+            'RES-330',
+            'RES-331',
+            'RES-332',
+            'RES-333',
+            'RES-334',
+            'RES-335',
+            'RES-336',
+            'RES-337',
+            'RES-338',
+        ];
         $expectedCases = array_merge(
             array_map(static fn (int $number): string => sprintf('CORE-%03d', $number), range(1, 132)),
             array_map(static fn (int $number): string => sprintf('RES-%03d', $number), range(1, 310)),
             $articleRedirectCases,
-            $collectionContentCases
+            $collectionContentCases,
+            $ticketReadCases
         );
 
-        self::assertCount(139, $manifest['operations']);
+        self::assertCount(144, $manifest['operations']);
         self::assertSame($expectedOperations, $manifest['operations']);
-        self::assertCount(460, $manifest['cases']);
+        self::assertCount(470, $manifest['cases']);
         self::assertSame($expectedCases, $manifest['cases']);
         self::assertMatchesRegularExpression('/^[0-9a-f]{64}$/', (string) $manifest['contract_sha256']);
 
