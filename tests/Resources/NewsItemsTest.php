@@ -338,7 +338,7 @@ final class NewsItemsTest extends TestCase
         self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
         self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
         self::assertSame('application/json', $request->headers['Accept'] ?? null);
-        self::assertStringStartsWith('gist-api-php/1.0.0 php/', $request->headers['User-Agent'] ?? '');
+        self::assertStringStartsWith('gist-api-php/1.1.0 php/', $request->headers['User-Agent'] ?? '');
         self::assertStringNotContainsString('?', $request->url);
         self::assertStringNotContainsString('shipping_review', (string) $request->body);
         self::assertStringNotContainsString('/publish', $request->url);
@@ -602,7 +602,7 @@ final class NewsItemsTest extends TestCase
         self::assertSame($body, $request->body);
         self::assertSame($authorization, $request->headers['Authorization'] ?? null);
         self::assertSame('application/json', $request->headers['Accept'] ?? null);
-        self::assertStringStartsWith('gist-api-php/1.0.0 php/', $request->headers['User-Agent'] ?? '');
+        self::assertStringStartsWith('gist-api-php/1.1.0 php/', $request->headers['User-Agent'] ?? '');
         self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
         self::assertSame((string) strlen((string) $body), $request->headers['Content-Length'] ?? null);
 

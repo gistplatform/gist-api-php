@@ -41,7 +41,7 @@ final class BoardsTest extends TestCase
         $request = $this->assertSingleRequest($client, 'GET', $url, null);
         self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
         self::assertSame('application/json', $request->headers['Accept'] ?? null);
-        self::assertStringStartsWith('gist-api-php/1.0.0 php/', $request->headers['User-Agent'] ?? '');
+        self::assertStringStartsWith('gist-api-php/1.1.0 php/', $request->headers['User-Agent'] ?? '');
         self::assertStringNotContainsString('board_id', $request->url);
     }
 

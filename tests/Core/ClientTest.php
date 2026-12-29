@@ -251,7 +251,7 @@ final class ClientTest extends TestCase
         self::assertSame('GET', $request->method);
         self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
         self::assertSame('application/json', $request->headers['Accept'] ?? null);
-        self::assertSame('gist-api-php/1.0.0 php/' . PHP_VERSION, $request->headers['User-Agent'] ?? null);
+        self::assertSame('gist-api-php/1.1.0 php/' . PHP_VERSION, $request->headers['User-Agent'] ?? null);
         self::assertArrayNotHasKey('Content-Type', $request->headers);
     }
 
