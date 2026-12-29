@@ -1484,6 +1484,492 @@ final class TicketsTest extends TestCase
         self::assertSame('{"state":"closed"}', $requests[2]->body);
     }
 
+    public function testRES_355_tickets_link_links_a_conversation_with_an_optional_actor_and_unwraps_the_ticket_envelope(): void
+    {
+        $client = new TestClient();
+        $url = 'https://api.getgist.com/tickets/7/link';
+        $linked = array_merge($this->ticket(), ['linked_conversation_id' => 42]);
+        $body = '{"conversation_id":42,"from":{"type":"bot"}}';
+        $client->http->json(200, ['ticket' => $linked, 'extra' => 'ignored']);
+
+        $result = $client->tickets->link(7, conversation_id: 42, from: ['type' => 'bot']);
+
+        self::assertSame($linked, $result);
+        self::assertSame(42, $result['linked_conversation_id']);
+        $request = $this->assertSingleRequest($client, 'POST', $url, $body);
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+        self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+    }
+
+    public function testRES_356_tickets_link_rejects_a_conversation_with_a_different_contact(): void
+    {
+        $client = new TestClient();
+        $url = 'https://api.getgist.com/tickets/7/link';
+        $body = '{"conversation_id":43}';
+        $errors = [['code' => 'other_contact', 'message' => 'Choose a conversation with the same contact.']];
+        $client->http->json(422, ['errors' => $errors]);
+
+        try {
+            $client->tickets->link(7, conversation_id: 43);
+            self::fail('Expected UnprocessableEntityError');
+        } catch (UnprocessableEntityError $error) {
+            self::assertSame(422, $error->status);
+            self::assertSame('other_contact', $error->apiCode);
+            self::assertSame('Choose a conversation with the same contact.', $error->getMessage());
+            self::assertSame($errors, $error->errors);
+        }
+
+        $request = $this->assertSingleRequest($client, 'POST', $url, $body);
+        self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+    }
+
+    public function testRES_357_tickets_unlink_sends_conversation_id_and_optional_actor_in_the_delete_json_body_and_unwraps_the_ticket_envelope(): void
+    {
+        $client = new TestClient();
+        $url = 'https://api.getgist.com/tickets/7/link';
+        $unlinked = array_merge($this->ticket(), ['linked_conversation_id' => null]);
+        $body = '{"conversation_id":42,"teammate_id":5}';
+        $client->http->json(200, ['ticket' => $unlinked, 'extra' => 'ignored']);
+
+        $result = $client->tickets->unlink(7, conversation_id: 42, teammate_id: 5);
+
+        self::assertSame($unlinked, $result);
+        self::assertNull($result['linked_conversation_id']);
+        $request = $this->assertSingleRequest($client, 'DELETE', $url, $body);
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+        self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+        self::assertStringNotContainsString('?', $request->url);
+    }
+
+    public function testRES_358_tickets_unlink_keeps_conversation_id_out_of_the_query_and_surfaces_the_shared_ticket_refusal(): void
+    {
+        $client = new TestClient();
+        $url = 'https://api.getgist.com/tickets/8/link';
+        $sharedUrl = 'https://api.getgist.com/tickets/9/link';
+        $unlinked = array_merge($this->ticket(), ['id' => 8, 'linked_conversation_id' => null]);
+        $body = '{"conversation_id":42}';
+        $client->http->json(200, ['ticket' => $unlinked]);
+        $client->http->json(422, [
+            'errors' => [
+                ['code' => 'shared', 'message' => 'A shared ticket cannot be unlinked or moved.'],
+            ],
+        ]);
+
+        $result = $client->tickets->unlink(8, conversation_id: 42);
+
+        self::assertNull($result['linked_conversation_id']);
+        try {
+            $client->tickets->unlink(9, conversation_id: 42);
+            self::fail('Expected UnprocessableEntityError');
+        } catch (UnprocessableEntityError $error) {
+            self::assertSame(422, $error->status);
+            self::assertSame('shared', $error->apiCode);
+            self::assertSame('A shared ticket cannot be unlinked or moved.', $error->getMessage());
+        }
+
+        self::assertSame(2, $client->http->requestCount());
+        $requests = $client->http->requests();
+        foreach ([$url, $sharedUrl] as $index => $endpoint) {
+            $request = $requests[$index];
+            self::assertSame('DELETE', $request->method);
+            self::assertSame($endpoint, $request->url);
+            self::assertSame($body, $request->body);
+            self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+            self::assertStringNotContainsString('?', $request->url);
+        }
+    }
+
+    public function testRES_359_tickets_share_shares_a_ticket_with_an_optional_actor_and_unwraps_the_ticket_envelope(): void
+    {
+        $client = new TestClient();
+        $url = 'https://api.getgist.com/tickets/7/share';
+        $shared = array_merge($this->ticket(), ['shared' => true]);
+        $body = '{"from":{"type":"bot"}}';
+        $client->http->json(200, ['ticket' => $shared, 'extra' => 'ignored']);
+
+        $result = $client->tickets->share(7, from: ['type' => 'bot']);
+
+        self::assertSame($shared, $result);
+        self::assertTrue($result['shared']);
+        $request = $this->assertSingleRequest($client, 'POST', $url, $body);
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+        self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+    }
+
+    public function testRES_360_tickets_share_allows_omitted_actor_attrs_and_surfaces_the_shared_ticket_refusal(): void
+    {
+        $client = new TestClient();
+        $url = 'https://api.getgist.com/tickets/8/share';
+        $refusedUrl = 'https://api.getgist.com/tickets/7/share';
+        $shared = array_merge($this->ticket(), ['id' => 8, 'shared' => true]);
+        $client->http->json(200, ['ticket' => $shared]);
+        $client->http->json(422, [
+            'errors' => [
+                ['code' => 'already_shared', 'message' => 'This conversation already shares a ticket.'],
+            ],
+        ]);
+
+        $result = $client->tickets->share(8);
+
+        self::assertSame($shared, $result);
+        try {
+            $client->tickets->share(7);
+            self::fail('Expected UnprocessableEntityError');
+        } catch (UnprocessableEntityError $error) {
+            self::assertSame(422, $error->status);
+            self::assertSame('already_shared', $error->apiCode);
+            self::assertSame('This conversation already shares a ticket.', $error->getMessage());
+        }
+
+        self::assertSame(2, $client->http->requestCount());
+        $requests = $client->http->requests();
+        foreach ([$url, $refusedUrl] as $index => $endpoint) {
+            $request = $requests[$index];
+            self::assertSame('POST', $request->method);
+            self::assertSame($endpoint, $request->url);
+            self::assertSame('{}', $request->body);
+            self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+        }
+    }
+
+    public function testRES_361_tickets_delete_sends_no_body_and_returns_the_deleted_ticket(): void
+    {
+        $client = new TestClient();
+        $url = 'https://api.getgist.com/tickets/7';
+        $deleted = array_merge($this->ticket(), ['id' => 7, 'title' => 'Deleted ticket']);
+        $client->http->json(200, ['ticket' => $deleted, 'extra' => 'ignored']);
+
+        $result = $client->tickets->delete(7);
+
+        self::assertSame($deleted, $result);
+        self::assertSame(7, $result['id']);
+        $request = $this->assertSingleRequest($client, 'DELETE', $url, null);
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+        self::assertArrayNotHasKey('Content-Type', $request->headers);
+        self::assertArrayNotHasKey('Content-Length', $request->headers);
+    }
+
+    public function testRES_362_tickets_delete_accepts_an_actor_body_and_never_replays_a_delete_after_a_lost_response(): void
+    {
+        $client = new TestClient();
+        $url = 'https://api.getgist.com/tickets/7';
+        $deleted = array_merge($this->ticket(), ['id' => 7, 'title' => 'Deleted']);
+        $payload = '{"from":{"type":"bot"}}';
+        $client->http->json(200, ['ticket' => $deleted]);
+
+        $result = $client->tickets->delete(7, from: ['type' => 'bot']);
+
+        self::assertSame($deleted, $result);
+        $request = $this->assertSingleRequest($client, 'DELETE', $url, $payload);
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+        self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+
+        $retrying = new TestClient(maxRetries: 2);
+        $lostUrl = 'https://api.getgist.com/tickets/8';
+        $cause = new RuntimeException('read timed out');
+        $retrying->http->fail(TransportFailure::readTimeout($cause));
+
+        try {
+            $retrying->tickets->delete(8);
+            self::fail('Expected ConnectionError');
+        } catch (ConnectionError $error) {
+            self::assertSame($cause, $error->cause);
+        }
+
+        self::assertSame(1, $retrying->http->requestCount());
+        self::assertSame([], $retrying->pauses);
+        $lost = $retrying->http->lastRequest();
+        self::assertSame('DELETE', $lost->method);
+        self::assertSame($lostUrl, $lost->url);
+        self::assertNull($lost->body);
+        self::assertArrayNotHasKey('Content-Type', $lost->headers);
+    }
+
+    public function testTicketLinkShareAndDeleteRejectInvalidIdsAndNonMapAttributesBeforeIo(): void
+    {
+        $client = new TestClient();
+
+        foreach ([null, '', ' ', '.', '..'] as $invalid) {
+            $ticketMessage = in_array($invalid, [null, '', ' '], true)
+                ? 'ticket_id is required'
+                : 'ticket_id is invalid';
+            $this->assertInvalidArgument(
+                fn () => $client->tickets->link($invalid, conversation_id: 42),
+                $ticketMessage,
+            );
+            $this->assertInvalidArgument(
+                fn () => $client->tickets->unlink($invalid, conversation_id: 42),
+                $ticketMessage,
+            );
+            $this->assertInvalidArgument(fn () => $client->tickets->share($invalid), $ticketMessage);
+            $idMessage = in_array($invalid, [null, '', ' '], true) ? 'id is required' : 'id is invalid';
+            $this->assertInvalidArgument(fn () => $client->tickets->delete($invalid), $idMessage);
+        }
+        foreach ([
+            fn () => $client->tickets->link(7, 'bad'),
+            fn () => $client->tickets->unlink(7, 'bad'),
+            fn () => $client->tickets->share(7, 'bad'),
+            fn () => $client->tickets->delete(7, 'bad'),
+        ] as $call) {
+            try {
+                $call();
+                self::fail('Expected TypeError');
+            } catch (TypeError $exception) {
+                self::assertSame('attributes must be an associative array', $exception->getMessage());
+            }
+        }
+
+        self::assertSame(0, $client->http->requestCount());
+    }
+
+    public function testTicketLinkShareAndDeleteMapValidationAuthPermissionUnavailableAndCustomerRefusals(): void
+    {
+        $client = new TestClient();
+        $unlinkUrl = 'https://api.getgist.com/tickets/7/link';
+        $linkUrl = 'https://api.getgist.com/tickets/8/link';
+        $shareUrl = 'https://api.getgist.com/tickets/9/share';
+        $deleteUrl = 'https://api.getgist.com/tickets/10';
+        $customerUrl = 'https://api.getgist.com/tickets/11/link';
+        $client->http->json(400, [
+            'errors' => [[
+                'code' => 'invalid_parameters',
+                'message' => 'Provide conversation_id in the JSON body.',
+            ]],
+        ]);
+        $client->http->json(401, [
+            'errors' => [[
+                'code' => 'authentication_failed',
+                'message' => 'Access token is missing in the request',
+            ]],
+        ]);
+        $client->http->json(403, [
+            'errors' => [['code' => 'action_forbidden', 'message' => 'This API key is read only']],
+        ]);
+        $client->http->json(404, [
+            'errors' => [[
+                'code' => 'not_found',
+                'field' => 'id',
+                'value' => '10',
+                'message' => "Couldn't find Ticket",
+            ]],
+        ]);
+        $client->http->json(422, [
+            'errors' => [
+                ['code' => 'use_conversation', 'message' => 'Use the conversation for this customer ticket.'],
+            ],
+        ]);
+
+        try {
+            $client->tickets->unlink(7, conversation_id: 42);
+            self::fail('Expected BadRequestError');
+        } catch (BadRequestError $error) {
+            self::assertSame(400, $error->status);
+            self::assertSame('invalid_parameters', $error->apiCode);
+            self::assertSame('Provide conversation_id in the JSON body.', $error->getMessage());
+        }
+        try {
+            $client->tickets->link(8, conversation_id: 42);
+            self::fail('Expected AuthenticationError');
+        } catch (AuthenticationError $error) {
+            self::assertSame(401, $error->status);
+            self::assertSame('authentication_failed', $error->apiCode);
+            self::assertSame('Access token is missing in the request', $error->getMessage());
+        }
+        try {
+            $client->tickets->share(9);
+            self::fail('Expected PermissionError');
+        } catch (PermissionError $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('action_forbidden', $error->apiCode);
+            self::assertSame('This API key is read only', $error->getMessage());
+        }
+        try {
+            $client->tickets->delete(10);
+            self::fail('Expected NotFoundError');
+        } catch (NotFoundError $error) {
+            self::assertSame(404, $error->status);
+            self::assertSame('not_found', $error->apiCode);
+            self::assertSame("Couldn't find Ticket", $error->getMessage());
+        }
+        try {
+            $client->tickets->link(11, conversation_id: 43);
+            self::fail('Expected UnprocessableEntityError');
+        } catch (UnprocessableEntityError $error) {
+            self::assertSame(422, $error->status);
+            self::assertSame('use_conversation', $error->apiCode);
+            self::assertSame('Use the conversation for this customer ticket.', $error->getMessage());
+        }
+
+        self::assertSame(5, $client->http->requestCount());
+        $requests = $client->http->requests();
+        $expected = [
+            ['DELETE', $unlinkUrl, '{"conversation_id":42}', 'application/json'],
+            ['POST', $linkUrl, '{"conversation_id":42}', 'application/json'],
+            ['POST', $shareUrl, '{}', 'application/json'],
+            ['DELETE', $deleteUrl, null, null],
+            ['POST', $customerUrl, '{"conversation_id":43}', 'application/json'],
+        ];
+        foreach ($requests as $index => $request) {
+            self::assertSame($expected[$index][0], $request->method);
+            self::assertSame($expected[$index][1], $request->url);
+            self::assertSame($expected[$index][2], $request->body);
+            if ($expected[$index][3] === null) {
+                self::assertArrayNotHasKey('Content-Type', $request->headers);
+            } else {
+                self::assertSame($expected[$index][3], $request->headers['Content-Type'] ?? null);
+            }
+        }
+    }
+
+    public function testTicketLinkShareAndDeleteSurfaceReadOnlyPermissionForEveryWrite(): void
+    {
+        $client = new TestClient('sk-gist-read-only');
+        $urls = [
+            'https://api.getgist.com/tickets/7/link',
+            'https://api.getgist.com/tickets/8/link',
+            'https://api.getgist.com/tickets/9/share',
+            'https://api.getgist.com/tickets/10',
+        ];
+        foreach ($urls as $url) {
+            $client->http->json(403, [
+                'errors' => [['code' => 'action_forbidden', 'message' => 'This API key is read only']],
+            ]);
+        }
+
+        $calls = [
+            fn () => $client->tickets->link(7, conversation_id: 42),
+            fn () => $client->tickets->unlink(8, conversation_id: 42),
+            fn () => $client->tickets->share(9),
+            fn () => $client->tickets->delete(10),
+        ];
+        foreach ($calls as $call) {
+            try {
+                $call();
+                self::fail('Expected PermissionError');
+            } catch (PermissionError $error) {
+                self::assertSame(403, $error->status);
+                self::assertSame('action_forbidden', $error->apiCode);
+                self::assertSame('This API key is read only', $error->getMessage());
+            }
+        }
+
+        self::assertSame(4, $client->http->requestCount());
+        $requests = $client->http->requests();
+        $expected = [
+            ['POST', $urls[0], '{"conversation_id":42}'],
+            ['DELETE', $urls[1], '{"conversation_id":42}'],
+            ['POST', $urls[2], '{}'],
+            ['DELETE', $urls[3], null],
+        ];
+        foreach ($requests as $index => $request) {
+            self::assertSame($expected[$index][0], $request->method);
+            self::assertSame($expected[$index][1], $request->url);
+            self::assertSame($expected[$index][2], $request->body);
+            self::assertSame('Bearer sk-gist-read-only', $request->headers['Authorization'] ?? null);
+        }
+    }
+
+    public function testTicketLinkShareAndDeleteRetry429OnWrites(): void
+    {
+        $retrying = new TestClient(maxRetries: 2);
+        $linkUrl = 'https://api.getgist.com/tickets/7/link';
+        $unlinkUrl = 'https://api.getgist.com/tickets/8/link';
+        $shareUrl = 'https://api.getgist.com/tickets/9/share';
+        $deleteUrl = 'https://api.getgist.com/tickets/10';
+        $linked = array_merge($this->ticket(), ['linked_conversation_id' => 42]);
+        $unlinked = array_merge($this->ticket(), ['id' => 8, 'linked_conversation_id' => null]);
+        $shared = array_merge($this->ticket(), ['id' => 9, 'shared' => true]);
+        $deleted = array_merge($this->ticket(), ['id' => 10, 'title' => 'Deleted']);
+        $retrying->http->json(429, ['message' => 'Too many requests']);
+        $retrying->http->json(200, ['ticket' => $linked]);
+        $retrying->http->json(429, ['message' => 'Too many requests']);
+        $retrying->http->json(200, ['ticket' => $unlinked]);
+        $retrying->http->json(429, ['message' => 'Too many requests']);
+        $retrying->http->json(200, ['ticket' => $shared]);
+        $retrying->http->json(429, ['message' => 'Too many requests']);
+        $retrying->http->json(200, ['ticket' => $deleted]);
+
+        self::assertSame($linked, $retrying->tickets->link(7, conversation_id: 42));
+        self::assertSame($unlinked, $retrying->tickets->unlink(8, conversation_id: 42));
+        self::assertSame($shared, $retrying->tickets->share(9));
+        self::assertSame($deleted, $retrying->tickets->delete(10));
+
+        self::assertSame(8, $retrying->http->requestCount());
+        self::assertSame([1.0, 1.0, 1.0, 1.0], $retrying->pauses);
+        $requests = $retrying->http->requests();
+        $expected = [
+            ['POST', $linkUrl, '{"conversation_id":42}'],
+            ['POST', $linkUrl, '{"conversation_id":42}'],
+            ['DELETE', $unlinkUrl, '{"conversation_id":42}'],
+            ['DELETE', $unlinkUrl, '{"conversation_id":42}'],
+            ['POST', $shareUrl, '{}'],
+            ['POST', $shareUrl, '{}'],
+            ['DELETE', $deleteUrl, null],
+            ['DELETE', $deleteUrl, null],
+        ];
+        foreach ($requests as $index => $request) {
+            self::assertSame($expected[$index][0], $request->method);
+            self::assertSame($expected[$index][1], $request->url);
+            self::assertSame($expected[$index][2], $request->body);
+        }
+    }
+
+    public function testTicketLinkShareAndDeleteNeverRetryUncertainWrites(): void
+    {
+        $retrying = new TestClient(maxRetries: 2);
+        $linkUrl = 'https://api.getgist.com/tickets/7/link';
+        $unlinkUrl = 'https://api.getgist.com/tickets/8/link';
+        $shareUrl = 'https://api.getgist.com/tickets/9/share';
+        $deleteUrl = 'https://api.getgist.com/tickets/10';
+        $cause = new RuntimeException('read timed out');
+        $retrying->http->fail(TransportFailure::readTimeout($cause));
+        $retrying->http->json(503, ['status' => 'error', 'errors' => 'Unavailable']);
+        $retrying->http->fail(TransportFailure::readTimeout($cause));
+        $retrying->http->json(503, ['status' => 'error', 'errors' => 'Unavailable']);
+
+        try {
+            $retrying->tickets->link(7, conversation_id: 42);
+            self::fail('Expected ConnectionError');
+        } catch (ConnectionError $error) {
+            self::assertSame($cause, $error->cause);
+        }
+        try {
+            $retrying->tickets->unlink(8, conversation_id: 42);
+            self::fail('Expected ServerError');
+        } catch (ServerError $error) {
+            self::assertSame(503, $error->status);
+            self::assertSame('Unavailable', $error->getMessage());
+        }
+        try {
+            $retrying->tickets->share(9);
+            self::fail('Expected ConnectionError');
+        } catch (ConnectionError $error) {
+            self::assertSame($cause, $error->cause);
+        }
+        try {
+            $retrying->tickets->delete(10);
+            self::fail('Expected ServerError');
+        } catch (ServerError $error) {
+            self::assertSame(503, $error->status);
+            self::assertSame('Unavailable', $error->getMessage());
+        }
+
+        self::assertSame(4, $retrying->http->requestCount());
+        self::assertSame([], $retrying->pauses);
+        $requests = $retrying->http->requests();
+        $expected = [
+            ['POST', $linkUrl, '{"conversation_id":42}'],
+            ['DELETE', $unlinkUrl, '{"conversation_id":42}'],
+            ['POST', $shareUrl, '{}'],
+            ['DELETE', $deleteUrl, null],
+        ];
+        foreach ($requests as $index => $request) {
+            self::assertSame($expected[$index][0], $request->method);
+            self::assertSame($expected[$index][1], $request->url);
+            self::assertSame($expected[$index][2], $request->body);
+        }
+    }
+
     /**
      * @return array<string, mixed>
      */

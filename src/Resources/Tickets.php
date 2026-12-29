@@ -86,4 +86,41 @@ final class Tickets extends ResourceBase
 
         return $this->httpPatch($this->path('tickets', $id, 'status'), $body, 'ticket');
     }
+
+    public function link(mixed $ticketId, mixed $attrs = null, mixed ...$kwargs): mixed
+    {
+        $id = $this->requireId($ticketId, 'ticket_id');
+        $body = $this->normalizeTicketWriteMaps($this->attributes($attrs, $kwargs));
+
+        return $this->httpPost($this->path('tickets', $id, 'link'), $body, 'ticket');
+    }
+
+    public function unlink(mixed $ticketId, mixed $attrs = null, mixed ...$kwargs): mixed
+    {
+        $id = $this->requireId($ticketId, 'ticket_id');
+        $body = $this->normalizeTicketWriteMaps($this->attributes($attrs, $kwargs));
+
+        return $this->httpDelete($this->path('tickets', $id, 'link'), null, $body, 'ticket');
+    }
+
+    public function share(mixed $ticketId, mixed $attrs = null, mixed ...$kwargs): mixed
+    {
+        $id = $this->requireId($ticketId, 'ticket_id');
+        $body = $this->normalizeTicketWriteMaps($this->attributes($attrs, $kwargs));
+
+        return $this->httpPost($this->path('tickets', $id, 'share'), $body, 'ticket');
+    }
+
+    public function delete(mixed $id, mixed $attrs = null, mixed ...$kwargs): mixed
+    {
+        $ticketId = $this->requireId($id);
+        $body = $this->normalizeTicketWriteMaps($this->attributes($attrs, $kwargs));
+
+        return $this->httpDelete(
+            $this->path('tickets', $ticketId),
+            null,
+            $body === [] ? null : $body,
+            'ticket',
+        );
+    }
 }

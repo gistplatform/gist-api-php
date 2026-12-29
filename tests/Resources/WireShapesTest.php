@@ -430,6 +430,13 @@ final class WireShapesTest extends TestCase
                 'ticket',
                 200,
             ],
+            'tickets.share' => [
+                fn (TestClient $c) => $c->tickets->share(5),
+                'POST',
+                'https://api.getgist.com/tickets/5/share',
+                'ticket',
+                200,
+            ],
         ];
 
         foreach ($cases as $label => [$call, $method, $url, $envelope, $status]) {
@@ -459,6 +466,30 @@ final class WireShapesTest extends TestCase
             'tickets.update' => [
                 fn (TestClient $c, array $attrs) => $c->tickets->update(5, $attrs),
                 'PATCH',
+                'https://api.getgist.com/tickets/5',
+                200,
+            ],
+            'tickets.link' => [
+                fn (TestClient $c, array $attrs) => $c->tickets->link(5, $attrs),
+                'POST',
+                'https://api.getgist.com/tickets/5/link',
+                200,
+            ],
+            'tickets.unlink' => [
+                fn (TestClient $c, array $attrs) => $c->tickets->unlink(5, $attrs),
+                'DELETE',
+                'https://api.getgist.com/tickets/5/link',
+                200,
+            ],
+            'tickets.share' => [
+                fn (TestClient $c, array $attrs) => $c->tickets->share(5, $attrs),
+                'POST',
+                'https://api.getgist.com/tickets/5/share',
+                200,
+            ],
+            'tickets.delete' => [
+                fn (TestClient $c, array $attrs) => $c->tickets->delete(5, $attrs),
+                'DELETE',
                 'https://api.getgist.com/tickets/5',
                 200,
             ],

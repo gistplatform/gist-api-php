@@ -198,6 +198,12 @@ final class ParityCheckerTest extends TestCase
             'tickets.assign',
             'tickets.change_status',
         ];
+        $ticketLinkOperations = [
+            'tickets.link',
+            'tickets.unlink',
+            'tickets.share',
+            'tickets.delete',
+        ];
         $expectedOperations = array_merge(
             $baseOperations,
             $articleRedirectOperations,
@@ -205,7 +211,8 @@ final class ParityCheckerTest extends TestCase
             $ticketReadOperations,
             $ticketSearchOperations,
             $ticketWriteOperations,
-            $ticketPrivateOperations
+            $ticketPrivateOperations,
+            $ticketLinkOperations
         );
         $articleRedirectCases = [
             'RES-311',
@@ -263,6 +270,16 @@ final class ParityCheckerTest extends TestCase
             'RES-353',
             'RES-354',
         ];
+        $ticketLinkCases = [
+            'RES-355',
+            'RES-356',
+            'RES-357',
+            'RES-358',
+            'RES-359',
+            'RES-360',
+            'RES-361',
+            'RES-362',
+        ];
         $expectedCases = array_merge(
             array_map(static fn (int $number): string => sprintf('CORE-%03d', $number), range(1, 132)),
             array_map(static fn (int $number): string => sprintf('RES-%03d', $number), range(1, 310)),
@@ -271,12 +288,13 @@ final class ParityCheckerTest extends TestCase
             $ticketReadCases,
             $ticketSearchCases,
             $ticketWriteCases,
-            $ticketPrivateCases
+            $ticketPrivateCases,
+            $ticketLinkCases
         );
 
-        self::assertCount(152, $manifest['operations']);
+        self::assertCount(156, $manifest['operations']);
         self::assertSame($expectedOperations, $manifest['operations']);
-        self::assertCount(486, $manifest['cases']);
+        self::assertCount(494, $manifest['cases']);
         self::assertSame($expectedCases, $manifest['cases']);
         self::assertMatchesRegularExpression('/^[0-9a-f]{64}$/', (string) $manifest['contract_sha256']);
 
@@ -793,6 +811,66 @@ final class ParityCheckerTest extends TestCase
         );
         self::assertStringContainsString('Missing executed cases (1):', $stdout);
         self::assertStringContainsString("\n  RES-352\n", $stdout);
+    }
+
+    public function testMissingTicketLinkShareAndDeleteMethodOrCasesFailsParity(): void
+    {
+        $missingMethod = $this->createFixture([
+            'operations' => ['tickets.link', 'tickets.unlink', 'tickets.share', 'tickets.delete'],
+            'callable' => ['tickets.link', 'tickets.unlink', 'tickets.delete'],
+            'cases' => ['RES-355', 'RES-357', 'RES-359', 'RES-361'],
+            'tests' => [
+                [
+                    'name' => 'testRES_355_tickets_link',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->tickets->link(7);",
+                ],
+                [
+                    'name' => 'testRES_357_tickets_unlink',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->tickets->unlink(7);",
+                ],
+                [
+                    'name' => 'testRES_359_tickets_share',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->tickets->share(7);",
+                ],
+                [
+                    'name' => 'testRES_361_tickets_delete',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->tickets->delete(7);",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($missingMethod);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString(
+            'Parity check failed: 3/4 operations callable, 3/4 operations covered (callable and exercised), 4/4 cases covered.',
+            $stdout
+        );
+        self::assertStringContainsString(
+            'tickets.share: method Gist\\Api\\Resources\\Tickets::share() is missing',
+            $stdout
+        );
+
+        $missingCases = $this->createFixture([
+            'operations' => ['tickets.delete'],
+            'cases' => ['RES-361', 'RES-362'],
+            'tests' => [
+                [
+                    'name' => 'testRES_361_tickets_delete',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->tickets->delete(7);",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($missingCases);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString(
+            'Parity check failed: 1/1 operations callable, 1/1 operations covered (callable and exercised), 1/2 cases covered.',
+            $stdout
+        );
+        self::assertStringContainsString('Missing executed cases (1):', $stdout);
+        self::assertStringContainsString("\n  RES-362\n", $stdout);
     }
 
     public function testInvalidAndMissingJunitReportsFailClearly(): void
