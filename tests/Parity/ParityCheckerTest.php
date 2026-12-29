@@ -231,6 +231,12 @@ final class ParityCheckerTest extends TestCase
             'insights.extract',
             'insights.extraction',
         ];
+        $boardRoadmapOperations = [
+            'boards.list',
+            'boards.find',
+            'roadmap.list',
+            'roadmap.find',
+        ];
         $expectedOperations = array_merge(
             $baseOperations,
             $articleRedirectOperations,
@@ -243,7 +249,8 @@ final class ParityCheckerTest extends TestCase
             $ideaOperations,
             $ideaIssueOperations,
             $ideaIssueSyncOperations,
-            $insightsOperations
+            $insightsOperations,
+            $boardRoadmapOperations
         );
         $articleRedirectCases = [
             'RES-311',
@@ -357,6 +364,16 @@ final class ParityCheckerTest extends TestCase
             'RES-399',
             'RES-400',
         ];
+        $boardRoadmapCases = [
+            'RES-401',
+            'RES-402',
+            'RES-403',
+            'RES-404',
+            'RES-405',
+            'RES-406',
+            'RES-407',
+            'RES-408',
+        ];
         $expectedCases = array_merge(
             array_map(static fn (int $number): string => sprintf('CORE-%03d', $number), range(1, 132)),
             array_map(static fn (int $number): string => sprintf('RES-%03d', $number), range(1, 310)),
@@ -370,12 +387,13 @@ final class ParityCheckerTest extends TestCase
             $ideaCases,
             $ideaIssueCases,
             $ideaIssueSyncCases,
-            $insightsCases
+            $insightsCases,
+            $boardRoadmapCases
         );
 
-        self::assertCount(175, $manifest['operations']);
+        self::assertCount(179, $manifest['operations']);
         self::assertSame($expectedOperations, $manifest['operations']);
-        self::assertCount(532, $manifest['cases']);
+        self::assertCount(540, $manifest['cases']);
         self::assertSame($expectedCases, $manifest['cases']);
         self::assertMatchesRegularExpression('/^[0-9a-f]{64}$/', (string) $manifest['contract_sha256']);
 
@@ -1282,6 +1300,75 @@ final class ParityCheckerTest extends TestCase
         );
         self::assertStringContainsString('Missing executed cases (1):', $stdout);
         self::assertStringContainsString("\n  RES-400\n", $stdout);
+    }
+
+    public function testMissingBoardOrRoadmapMethodOrCasesFailsParity(): void
+    {
+        $missingMethod = $this->createFixture([
+            'operations' => ['boards.list', 'boards.find', 'roadmap.list', 'roadmap.find'],
+            'callable' => ['boards.list', 'roadmap.list'],
+            'cases' => ['RES-401', 'RES-403', 'RES-405', 'RES-407'],
+            'tests' => [
+                [
+                    'name' => 'testRES_401_boards_list',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->boards->list();",
+                ],
+                [
+                    'name' => 'testRES_403_boards_find',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->boards->find(3);",
+                ],
+                [
+                    'name' => 'testRES_405_roadmap_list',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->roadmap->list();",
+                ],
+                [
+                    'name' => 'testRES_407_roadmap_find',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->roadmap->find(7);",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($missingMethod);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString(
+            'Parity check failed: 2/4 operations callable, 2/4 operations covered (callable and exercised), 4/4 cases covered.',
+            $stdout
+        );
+        self::assertStringContainsString(
+            'boards.find: method Gist\\Api\\Resources\\Boards::find() is missing',
+            $stdout
+        );
+        self::assertStringContainsString(
+            'roadmap.find: method Gist\\Api\\Resources\\Roadmap::find() is missing',
+            $stdout
+        );
+
+        $missingCases = $this->createFixture([
+            'operations' => ['roadmap.find'],
+            'cases' => ['RES-407', 'RES-408'],
+            'tests' => [
+                [
+                    'name' => 'testRES_407_roadmap_find',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->roadmap->find(7);",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($missingCases);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString(
+            'Parity check failed: 1/1 operations callable, 1/1 operations covered (callable and exercised), 1/2 cases covered.',
+            $stdout
+        );
+        self::assertStringContainsString('Missing executed cases (1):', $stdout);
+        self::assertStringContainsString("\n  RES-408\n", $stdout);
     }
 
     public function testInvalidAndMissingJunitReportsFailClearly(): void

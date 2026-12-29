@@ -669,6 +669,71 @@ final class WireShapesTest extends TestCase
         self::assertSame(1, $client->http->requestCount());
     }
 
+    public function testBoardAndRoadmapReadsPreserveUnknownFieldsAndDoNotMutateFilters(): void
+    {
+        $client = new TestClient();
+        $board = [
+            'id' => 3,
+            'name' => 'Feature requests',
+            'position' => 2,
+            'metadata' => ['hidden' => false],
+        ];
+        $client->http->json(200, [
+            'boards' => [$board],
+            'total_count' => 1,
+            'pages' => ['next' => 'https://api.getgist.com/boards?page=2'],
+        ]);
+        $boardFilters = ['page' => 1, 'per_page' => 2];
+        $originalBoardFilters = $boardFilters;
+
+        $boardPage = $client->boards->list($boardFilters);
+
+        self::assertSame([$board], $boardPage->toArray());
+        self::assertSame($originalBoardFilters, $boardFilters);
+        $this->assertSingleRequest(
+            $client,
+            'GET',
+            'https://api.getgist.com/boards?page=1&per_page=2',
+            null,
+        );
+
+        $client = new TestClient();
+        $post = [
+            'id' => 7,
+            'title' => 'Export filtered reports',
+            'body_html' => '<p>Download the selected rows.</p>',
+            'board_id' => 3,
+            'status' => 'planned',
+            'votes' => 12,
+            'published_at' => '2026-12-20T10:00:00.000Z',
+            'unknown_field' => ['kept' => true],
+        ];
+        $client->http->json(200, [
+            'roadmap' => [$post],
+            'total_count' => 1,
+            'pages' => (object) [],
+        ]);
+        $roadmapFilters = ['board_id' => 3, 'status' => 'planned'];
+        $originalRoadmapFilters = $roadmapFilters;
+
+        $roadmapPage = $client->roadmap->list($roadmapFilters);
+
+        self::assertSame([$post], $roadmapPage->toArray());
+        self::assertSame($originalRoadmapFilters, $roadmapFilters);
+        self::assertFalse(property_exists($roadmapPage, 'total_count'));
+        $this->assertSingleRequest(
+            $client,
+            'GET',
+            'https://api.getgist.com/roadmap?board_id=3&status=planned',
+            null,
+        );
+
+        $client = new TestClient();
+        $client->http->json(200, ['post' => $post, 'extra' => 'ignored']);
+        self::assertSame($post, $client->roadmap->find(7));
+        $this->assertSingleRequest($client, 'GET', 'https://api.getgist.com/roadmap/7', null);
+    }
+
     public function testTicketWritesEncodeEmptyMapsAndKeepCallerInput(): void
     {
         $operations = [
