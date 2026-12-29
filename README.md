@@ -765,17 +765,18 @@ $updated = $client->ideas->update(
 );
 $renamed = $client->ideas->update(42, ['title' => 'Export filtered reports as CSV']);
 
-// 1. Preview: one request with no write, no version and no post fields
+// Show the proposal without displaying the review token.
 $preview = $client->ideas->statusPreview(42, status: 'in_progress', update_both: false);
-
-// 2. Approve: show $preview to a reviewer and wait for their explicit approval.
-// 3. Apply: pass the preview's review token and keep update_both unchanged.
-$changed = $client->ideas->changeStatus(
-    42,
-    status: 'in_progress',
-    update_both: false,
-    review: $preview['review'],
-);
+print_r(array_diff_key($preview, ['review' => true]));
+echo "Apply this status change? [y/N] ";
+if (strtolower(trim((string) fgets(STDIN))) === 'y') {
+    $changed = $client->ideas->changeStatus(
+        42,
+        status: 'in_progress',
+        update_both: false,
+        review: $preview['review'],
+    );
+}
 ```
 
 `ideas->list` and `ideas->find` require OAuth scope `read_ideas` or a workspace API key (read-only keys may read). `ideas->create` and `ideas->update` require `write_ideas` or a full workspace API key; `ideas->statusPreview` and `ideas->changeStatus` require `publish_feedback` or a full workspace API key plus portal availability with posts ready. `ideas->list` returns a `Gist\Api\Page` with `pages`; `q` and `status` filters are retained across `nextPage()` and `autoPagingIter()`, and a blank page (an empty `ideas` array with `{}` pages) ends iteration. `ideas->find` validates the idea ID locally and unwraps the `idea` envelope; idea IDs are separate from linked post IDs. `ideas->create` and `ideas->update` send flat JSON attributes (`title` and/or `description`) unchanged; explicit `description: null` clears it, omission preserves it, and writes are never retried after an uncertain delivery, read timeout, reset or 5xx. `ideas->statusPreview` returns the unwrapped `preview` object with `review`, makes one request and writes nothing; an explicit `update_both: false` is preserved and no `version` or post ID is injected. `ideas->changeStatus` repeats `status` and optional `update_both` with the caller-supplied `review` and unwraps the updated `idea`; a stale review returns a `409` `Gist\Api\ApiError` (`not_valid`, field `post`) without refreshing the preview or resubmitting. Missing, hidden, foreign or unavailable ideas return `404` (`Gist\Api\NotFoundError`); read-only keys get `403` on writes and status changes.
