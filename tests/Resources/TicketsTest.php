@@ -10,6 +10,7 @@ use Gist\Api\Internal\HttpRequest;
 use Gist\Api\NotFoundError;
 use Gist\Api\Page;
 use Gist\Api\PermissionError;
+use Gist\Api\ServerError;
 use Gist\Api\Tests\Support\TestClient;
 use Gist\Api\UnprocessableEntityError;
 use InvalidArgumentException;
@@ -344,6 +345,359 @@ final class TicketsTest extends TestCase
         $requests = $client->http->requests();
         self::assertSame($firstUrl, $requests[0]->url);
         self::assertSame($nextUrl, $requests[1]->url);
+    }
+
+    public function testRES_339_tickets_search_posts_nested_filter_query_with_time_filters_and_returns_a_tickets_list(): void
+    {
+        $client = new TestClient('sk-gist-read-only');
+        $filter = [
+            [
+                'criteria' => [
+                    ['key' => 'kind', 'operator' => '=', 'value' => 'internal'],
+                    ['key' => 'title', 'operator' => '~', 'value' => 'refund'],
+                ],
+            ],
+            ['criteria' => [['key' => 'ticket_state_id', 'operator' => 'IN', 'value' => [3, 5]]]],
+        ];
+        $url = 'https://api.getgist.com/tickets/search?page=2&per_page=10&order_by=created_at'
+            . '&order=asc&created_since=1735000000&updated_since=1735000100';
+        $pageMeta = ['first' => $url, 'last' => $url];
+        $ticket = $this->ticket();
+        $body = '{"filter_query":[{"criteria":[{"key":"kind","operator":"=","value":"internal"},'
+            . '{"key":"title","operator":"~","value":"refund"}]},'
+            . '{"criteria":[{"key":"ticket_state_id","operator":"IN","value":[3,5]}]}]}';
+        $client->http->json(200, ['tickets' => [$ticket], 'pages' => $pageMeta]);
+
+        $page = $client->tickets->search($filter, [
+            'page' => 2,
+            'per_page' => 10,
+            'order_by' => 'created_at',
+            'order' => 'asc',
+            'created_since' => 1735000000,
+            'updated_since' => 1735000100,
+        ]);
+
+        self::assertInstanceOf(Page::class, $page);
+        self::assertSame([$ticket], $page->toArray());
+        self::assertSame($pageMeta, $page->pages);
+        self::assertFalse($page->hasNextPage());
+        self::assertNull($page->nextPage());
+        $request = $this->assertSingleRequest($client, 'POST', $url, $body);
+        self::assertSame('Bearer sk-gist-read-only', $request->headers['Authorization'] ?? null);
+        self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+        self::assertSame('POST', $client->http->lastRequest()->method);
+    }
+
+    public function testRES_340_tickets_search_reposts_the_same_original_body_across_cursor_pages_and_stops_at_an_empty_tickets_object(): void
+    {
+        $client = new TestClient('sk-gist-read-only');
+        $filter = [
+            ['criteria' => [['key' => 'title', 'operator' => '~', 'value' => 'refund']]],
+            ['criteria' => [['key' => 'ticket_state_id', 'operator' => 'IN', 'value' => [3, 5]]]],
+        ];
+        $payload = '{"filter_query":[{"criteria":[{"key":"title","operator":"~","value":"refund"}]},'
+            . '{"criteria":[{"key":"ticket_state_id","operator":"IN","value":[3,5]}]}]}';
+        $ticket = $this->ticket();
+        $otherTicket = array_merge($ticket, ['id' => 8, 'number' => 43, 'title' => 'Billing']);
+        $cursor = 'WyJ1cGRhdGVkX2F0IiwiYXNjIiwxNzM1MDAwMDAwMDAwMDAwLDdd.1735000001000000';
+        $nextCursor = 'WyJ1cGRhdGVkX2F0IiwiYXNjIiwxNzM1MDAwMDAwMDAwMDAwLDhd.1735000001000000';
+        $baseUrl = 'https://api.getgist.com/tickets/search?order_by=updated_at&order=asc&per_page=2'
+            . '&created_since=1735000000&updated_since=1735000100';
+        $nextUrl = $baseUrl . '&starting_after=' . $cursor;
+        $lastUrl = $baseUrl . '&starting_after=' . $nextCursor;
+        $client->http->json(200, ['tickets' => (object) []]);
+        $client->http->json(200, [
+            'tickets' => [$ticket],
+            'pages' => ['next' => $nextUrl, 'starting_after' => $cursor],
+        ]);
+        $client->http->json(200, [
+            'tickets' => [$otherTicket],
+            'pages' => ['next' => $lastUrl, 'starting_after' => $nextCursor],
+        ]);
+        $client->http->json(200, ['tickets' => (object) []]);
+
+        $empty = $client->tickets->search();
+        $firstPage = $client->tickets->search($filter, [
+            'order_by' => 'updated_at',
+            'order' => 'asc',
+            'per_page' => 2,
+            'created_since' => 1735000000,
+            'updated_since' => 1735000100,
+        ]);
+
+        self::assertInstanceOf(Page::class, $empty);
+        self::assertSame([], $empty->toArray());
+        self::assertTrue($empty->isEmpty());
+        self::assertSame([], $empty->pages);
+        self::assertFalse($empty->hasNextPage());
+        self::assertNull($empty->nextPage());
+        self::assertInstanceOf(Page::class, $firstPage);
+        self::assertSame([$ticket], $firstPage->toArray());
+        self::assertSame(['next' => $nextUrl, 'starting_after' => $cursor], $firstPage->pages);
+        self::assertTrue($firstPage->hasNextPage());
+        self::assertSame(2, $client->http->requestCount());
+        self::assertSame('https://api.getgist.com/tickets/search', $client->http->requests()[0]->url);
+        self::assertSame('{"filter_query":[]}', $client->http->requests()[0]->body);
+        self::assertSame($baseUrl, $client->http->requests()[1]->url);
+        self::assertSame($payload, $client->http->requests()[1]->body);
+
+        $filter[0]['criteria'][0]['value'] = 'tampered';
+        $filter[1]['criteria'][0]['value'][] = 99;
+
+        $secondPage = $firstPage->nextPage();
+        self::assertInstanceOf(Page::class, $secondPage);
+        self::assertSame([$otherTicket], $secondPage->toArray());
+        self::assertSame(['next' => $lastUrl, 'starting_after' => $nextCursor], $secondPage->pages);
+        self::assertTrue($secondPage->hasNextPage());
+        self::assertSame(3, $client->http->requestCount());
+        self::assertSame($nextUrl, $client->http->requests()[2]->url);
+        self::assertSame($payload, $client->http->requests()[2]->body);
+
+        $thirdPage = $secondPage->nextPage();
+        self::assertInstanceOf(Page::class, $thirdPage);
+        self::assertSame([], $thirdPage->toArray());
+        self::assertSame([], $thirdPage->pages);
+        self::assertFalse($thirdPage->hasNextPage());
+        self::assertNull($thirdPage->nextPage());
+        self::assertSame(4, $client->http->requestCount());
+        self::assertSame($lastUrl, $client->http->requests()[3]->url);
+        self::assertSame($payload, $client->http->requests()[3]->body);
+
+        $expectedUrls = [
+            'https://api.getgist.com/tickets/search',
+            $baseUrl,
+            $nextUrl,
+            $lastUrl,
+        ];
+        $expectedBodies = ['{"filter_query":[]}', $payload, $payload, $payload];
+        foreach ($client->http->requests() as $index => $request) {
+            self::assertSame('POST', $request->method);
+            self::assertSame($expectedUrls[$index], $request->url);
+            self::assertSame($expectedBodies[$index], $request->body);
+            self::assertSame('Bearer sk-gist-read-only', $request->headers['Authorization'] ?? null);
+            self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+        }
+    }
+
+    public function testTicketSearchAutoPagingStopsWhenNextLinkRepeats(): void
+    {
+        $client = new TestClient();
+        $filter = [['criteria' => [['key' => 'kind', 'operator' => '=', 'value' => 'internal']]]];
+        $payload = '{"filter_query":[{"criteria":[{"key":"kind","operator":"=","value":"internal"}]}]}';
+        $firstUrl = 'https://api.getgist.com/tickets/search?per_page=1';
+        $nextUrl = 'https://api.getgist.com/tickets/search?per_page=1&starting_after=repeat';
+        $ticket = $this->ticket();
+        $otherTicket = array_merge($ticket, ['id' => 8, 'number' => 43, 'title' => 'Billing']);
+        $client->http->json(200, [
+            'tickets' => [$ticket],
+            'pages' => ['next' => $nextUrl],
+        ]);
+        $client->http->json(200, [
+            'tickets' => [$otherTicket],
+            'pages' => ['next' => $nextUrl],
+        ]);
+
+        $page = $client->tickets->search($filter, ['per_page' => 1]);
+        self::assertSame(1, $client->http->requestCount());
+        $iterator = $page->autoPagingIter();
+        self::assertSame(1, $client->http->requestCount());
+        $records = iterator_to_array($iterator, false);
+
+        self::assertSame([$ticket, $otherTicket], $records);
+        self::assertSame(2, $client->http->requestCount());
+        $requests = $client->http->requests();
+        self::assertSame($firstUrl, $requests[0]->url);
+        self::assertSame($nextUrl, $requests[1]->url);
+        foreach ($requests as $request) {
+            self::assertSame('POST', $request->method);
+            self::assertSame($payload, $request->body);
+            self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+        }
+    }
+
+    public function testTicketSearchAutoPagingStopsAtAnEmptyTicketsObject(): void
+    {
+        $client = new TestClient();
+        $filter = [['criteria' => [['key' => 'title', 'operator' => '~', 'value' => 'billing']]]];
+        $payload = '{"filter_query":[{"criteria":[{"key":"title","operator":"~","value":"billing"}]}]}';
+        $nextUrl = 'https://api.getgist.com/tickets/search?per_page=1&starting_after=cursor.bound';
+        $ticket = $this->ticket();
+        $client->http->json(200, [
+            'tickets' => [$ticket],
+            'pages' => ['next' => $nextUrl],
+        ]);
+        $client->http->json(200, ['tickets' => (object) []]);
+
+        $page = $client->tickets->search($filter, ['per_page' => 1]);
+        $records = iterator_to_array($page->autoPagingIter(), false);
+
+        self::assertSame([$ticket], $records);
+        self::assertSame(2, $client->http->requestCount());
+        $requests = $client->http->requests();
+        self::assertSame('https://api.getgist.com/tickets/search?per_page=1', $requests[0]->url);
+        self::assertSame($nextUrl, $requests[1]->url);
+        foreach ($requests as $request) {
+            self::assertSame('POST', $request->method);
+            self::assertSame($payload, $request->body);
+        }
+    }
+
+    public function testTicketSearchDoesNotRetry503EvenWithRetriesEnabled(): void
+    {
+        $client = new TestClient('sk-gist-read-only', maxRetries: 2);
+        $url = 'https://api.getgist.com/tickets/search?page=1';
+        $client->http->json(503, ['status' => 'error', 'errors' => 'Unavailable']);
+
+        try {
+            $client->tickets->search([], ['page' => 1]);
+            self::fail('Expected ServerError');
+        } catch (ServerError $error) {
+            self::assertSame(503, $error->status);
+            self::assertSame('Unavailable', $error->getMessage());
+        }
+
+        self::assertSame(1, $client->http->requestCount());
+        self::assertSame([], $client->pauses);
+        $request = $client->http->lastRequest();
+        self::assertSame('POST', $request->method);
+        self::assertSame($url, $request->url);
+        self::assertSame('{"filter_query":[]}', $request->body);
+        self::assertSame('Bearer sk-gist-read-only', $request->headers['Authorization'] ?? null);
+        self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+    }
+
+    public function testTicketSearchRaisesMappedErrorsForInvalidInputCredentialsScopeAndUnavailableWorkspaces(): void
+    {
+        $client = new TestClient();
+        $urls = [
+            'invalid_filter' => 'https://api.getgist.com/tickets/search?page=1',
+            'pagination' => 'https://api.getgist.com/tickets/search?page=0',
+            'unauthorized' => 'https://api.getgist.com/tickets/search?order=desc',
+            'forbidden' => 'https://api.getgist.com/tickets/search?order=asc',
+            'missing' => 'https://api.getgist.com/tickets/search?per_page=1',
+            'errors' => 'https://api.getgist.com/tickets/search?per_page=2',
+        ];
+        $client->http->json(400, [
+            'errors' => [[
+                'code' => 'invalid_parameters',
+                'message' => 'filter_query must be an array of blocks with criteria',
+            ]],
+        ]);
+        $client->http->json(400, [
+            'errors' => [['code' => 'invalid_parameters', 'message' => 'Invalid ticket pagination']],
+        ]);
+        $client->http->json(401, [
+            'errors' => [[
+                'code' => 'authentication_failed',
+                'message' => 'Access token is missing in the request',
+            ]],
+        ]);
+        $client->http->json(403, [
+            'errors' => [['code' => 'action_forbidden', 'message' => 'Forbidden']],
+        ]);
+        $client->http->json(404, [
+            'errors' => [[
+                'code' => 'not_found',
+                'field' => 'id',
+                'value' => null,
+                'message' => "Couldn't find Ticket",
+            ]],
+        ]);
+        $client->http->json(200, ['errors' => ['Something went wrong. Please try again later.']]);
+
+        try {
+            $client->tickets->search('bad', ['page' => 1]);
+            self::fail('Expected BadRequestError');
+        } catch (BadRequestError $error) {
+            self::assertSame(400, $error->status);
+            self::assertSame('invalid_parameters', $error->apiCode);
+            self::assertSame('filter_query must be an array of blocks with criteria', $error->getMessage());
+        }
+        try {
+            $client->tickets->search([], ['page' => 0]);
+            self::fail('Expected BadRequestError');
+        } catch (BadRequestError $error) {
+            self::assertSame(400, $error->status);
+            self::assertSame('invalid_parameters', $error->apiCode);
+            self::assertSame('Invalid ticket pagination', $error->getMessage());
+        }
+        try {
+            $client->tickets->search([], ['order' => 'desc']);
+            self::fail('Expected AuthenticationError');
+        } catch (AuthenticationError $error) {
+            self::assertSame(401, $error->status);
+            self::assertSame('authentication_failed', $error->apiCode);
+            self::assertSame('Access token is missing in the request', $error->getMessage());
+        }
+        try {
+            $client->tickets->search([], ['order' => 'asc']);
+            self::fail('Expected PermissionError');
+        } catch (PermissionError $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('action_forbidden', $error->apiCode);
+            self::assertSame('Forbidden', $error->getMessage());
+        }
+        try {
+            $client->tickets->search([], ['per_page' => 1]);
+            self::fail('Expected NotFoundError');
+        } catch (NotFoundError $error) {
+            self::assertSame(404, $error->status);
+            self::assertSame('not_found', $error->apiCode);
+            self::assertSame("Couldn't find Ticket", $error->getMessage());
+        }
+        try {
+            $client->tickets->search([], ['per_page' => 2]);
+            self::fail('Expected UnprocessableEntityError');
+        } catch (UnprocessableEntityError $error) {
+            self::assertSame(200, $error->status);
+            self::assertSame('Something went wrong. Please try again later.', $error->getMessage());
+        }
+
+        self::assertSame(6, $client->http->requestCount());
+        $requests = $client->http->requests();
+        self::assertSame(array_values($urls), array_map(
+            static fn (HttpRequest $request): string => $request->url,
+            $requests,
+        ));
+        $expectedBodies = [
+            '{"filter_query":"bad"}',
+            '{"filter_query":[]}',
+            '{"filter_query":[]}',
+            '{"filter_query":[]}',
+            '{"filter_query":[]}',
+            '{"filter_query":[]}',
+        ];
+        foreach ($requests as $index => $request) {
+            self::assertSame('POST', $request->method);
+            self::assertSame($expectedBodies[$index], $request->body);
+            self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+        }
+    }
+
+    public function testTicketSearchNextPageKeepsOriginalFilterObjectValues(): void
+    {
+        $client = new TestClient();
+        $client->http->json(200, [
+            'tickets' => [],
+            'pages' => ['next' => '/tickets/search?page=2'],
+        ]);
+        $client->http->json(200, ['tickets' => []]);
+        $filter = (object) ['value' => 'original'];
+        $page = $client->tickets->search([[$filter]]);
+        $original = $client->http->lastRequest()->body;
+        self::assertSame('{"filter_query":[[{"value":"original"}]]}', $original);
+        self::assertSame(1, $client->http->requestCount());
+
+        $filter->value = 'changed';
+
+        $next = $page->nextPage();
+        self::assertInstanceOf(Page::class, $next);
+        self::assertSame(2, $client->http->requestCount());
+        $request = $client->http->lastRequest();
+        self::assertSame('POST', $request->method);
+        self::assertSame('https://api.getgist.com/tickets/search?page=2', $request->url);
+        self::assertSame($original, $request->body);
+        self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
     }
 
     /**

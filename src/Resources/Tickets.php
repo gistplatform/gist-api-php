@@ -17,6 +17,20 @@ final class Tickets extends ResourceBase
         return $this->listAt('/tickets', $filters, 'tickets');
     }
 
+    /**
+     * @param array<string, mixed> $params
+     */
+    public function search(mixed $filterQuery = null, array $params = []): Page
+    {
+        return $this->listAt(
+            '/tickets/search',
+            $params,
+            'tickets',
+            'POST',
+            ['filter_query' => $filterQuery === null ? [] : $filterQuery],
+        );
+    }
+
     public function find(mixed $id): mixed
     {
         $ticketId = $this->requireId($id);

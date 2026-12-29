@@ -184,11 +184,15 @@ final class ParityCheckerTest extends TestCase
             'tickets.list',
             'tickets.find',
         ];
+        $ticketSearchOperations = [
+            'tickets.search',
+        ];
         $expectedOperations = array_merge(
             $baseOperations,
             $articleRedirectOperations,
             $collectionContentOperations,
-            $ticketReadOperations
+            $ticketReadOperations,
+            $ticketSearchOperations
         );
         $articleRedirectCases = [
             'RES-311',
@@ -224,17 +228,22 @@ final class ParityCheckerTest extends TestCase
             'RES-337',
             'RES-338',
         ];
+        $ticketSearchCases = [
+            'RES-339',
+            'RES-340',
+        ];
         $expectedCases = array_merge(
             array_map(static fn (int $number): string => sprintf('CORE-%03d', $number), range(1, 132)),
             array_map(static fn (int $number): string => sprintf('RES-%03d', $number), range(1, 310)),
             $articleRedirectCases,
             $collectionContentCases,
-            $ticketReadCases
+            $ticketReadCases,
+            $ticketSearchCases
         );
 
-        self::assertCount(144, $manifest['operations']);
+        self::assertCount(145, $manifest['operations']);
         self::assertSame($expectedOperations, $manifest['operations']);
-        self::assertCount(470, $manifest['cases']);
+        self::assertCount(472, $manifest['cases']);
         self::assertSame($expectedCases, $manifest['cases']);
         self::assertMatchesRegularExpression('/^[0-9a-f]{64}$/', (string) $manifest['contract_sha256']);
 
@@ -579,6 +588,58 @@ final class ParityCheckerTest extends TestCase
         self::assertStringContainsString('Manifest drift (2):', $stdout);
         self::assertStringContainsString('Contract operations missing from manifest: contacts.list', $stdout);
         self::assertStringContainsString('Contract cases missing from manifest: CORE-002', $stdout);
+    }
+
+    public function testMissingTicketSearchMethodOrCasesFailsParity(): void
+    {
+        $missingMethod = $this->createFixture([
+            'operations' => ['tickets.list', 'tickets.search'],
+            'callable' => ['tickets.list'],
+            'cases' => ['RES-335', 'RES-339'],
+            'tests' => [
+                [
+                    'name' => 'testRES_335_tickets_list',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->tickets->list();",
+                ],
+                [
+                    'name' => 'testRES_339_tickets_search',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->tickets->search();",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($missingMethod);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString(
+            'Parity check failed: 1/2 operations callable, 1/2 operations covered (callable and exercised), 2/2 cases covered.',
+            $stdout
+        );
+        self::assertStringContainsString(
+            'tickets.search: method Gist\\Api\\Resources\\Tickets::search() is missing',
+            $stdout
+        );
+
+        $missingCases = $this->createFixture([
+            'operations' => ['tickets.search'],
+            'cases' => ['RES-339', 'RES-340'],
+            'tests' => [
+                [
+                    'name' => 'testRES_339_tickets_search',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->tickets->search();",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($missingCases);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString(
+            'Parity check failed: 1/1 operations callable, 1/1 operations covered (callable and exercised), 1/2 cases covered.',
+            $stdout
+        );
+        self::assertStringContainsString('Missing executed cases (1):', $stdout);
+        self::assertStringContainsString("\n  RES-340\n", $stdout);
     }
 
     public function testInvalidAndMissingJunitReportsFailClearly(): void

@@ -92,11 +92,11 @@ OAuth access tokens work only on the resources an app's scopes cover; elsewhere 
 | `events->list` | Yes (`events->track` is API key only) |
 | `tags` | Yes |
 | `teams`, `teammates` | Yes |
-| `ticketTypes`, `ticketStates`, `tickets` | Yes, with the `read_tickets` scope |
+| `ticketTypes`, `ticketStates`, `tickets` (including `search`) | Yes, with the `read_tickets` scope |
 | `client->tokenInfo()` | Yes, with any valid token |
 | Everything else: `events->track`, subscription types, segments, forms, campaigns, companies, company properties, contact notes, company notes, pipelines, stages, deals, articles, collections, help center contents, article redirects, assets, news centers, news items, ecommerce | No: API key only |
 
-Read-only API keys allow GET requests and `conversations->search`; any other write raises `Gist\Api\PermissionError` (`403`). The API rate limit is 100 requests per 10 seconds per workspace. Requests over the limit return `429` (`Gist\Api\RateLimitError`); the client retries them as described under [Retries](#retries). Tokens are normalized once (`Bearer ` prefix trimmed, surrounding whitespace removed) and sent in a single `Authorization` header; the client keeps credentials out of URLs and debug output.
+Read-only API keys can call GET requests and the allowlisted search POSTs (`conversations->search` and `tickets->search`), subject to endpoint access and workspace checks; other writes raise `Gist\Api\PermissionError` (`403`). The API rate limit is 100 requests per 10 seconds per workspace. Requests over the limit return `429` (`Gist\Api\RateLimitError`); the client retries them as described under [Retries](#retries). Tokens are normalized once (`Bearer ` prefix trimmed, surrounding whitespace removed) and sent in a single `Authorization` header; the client keeps credentials out of URLs and debug output.
 
 On PHP 8.2+, the SDK marks credential parameters as sensitive in exception traces. On PHP 8.1, set `zend.exception_ignore_args=On` in php.ini to keep arguments out of traces. Avoid logging request headers or passing tokens to application helpers that record their arguments.
 
@@ -603,6 +603,17 @@ foreach ($tickets as $ticket) {
 }
 $client->tickets->find(7);
 
+// Search tickets with nested filter_query criteria; paging and time filters go in the query
+$results = $client->tickets->search(
+    [['criteria' => [['key' => 'kind', 'operator' => '=', 'value' => 'internal']]]],
+    ['per_page' => 50, 'updated_since' => 1_735_000_100],
+);
+// nextPage() and autoPagingIter() re-POST the same original filter_query body
+$results->nextPage();
+foreach ($results->autoPagingIter() as $ticket) {
+    echo $ticket['title'], "\n";
+}
+
 // Follow an opaque cursor (including ascending updated_at cursors with a .bound suffix)
 $first = $client->tickets->list([
     'kind' => 'internal',
@@ -621,7 +632,7 @@ $client->tickets->list([
 ]);
 ```
 
-`ticketTypes->list`, `ticketTypes->find`, `ticketStates->list`, `tickets->list` and `tickets->find` require the `read_tickets` OAuth scope or a workspace API key (read-only keys can read). `ticketTypes` and `ticketStates` are single-page lists with no pagination metadata. `tickets->list` returns a `Gist\Api\Page`; an empty result comes back as `{"tickets":{}}` and an empty page. `per_page` defaults to 50 and is capped at 150; `sort` or `order_by` accepts `updated_at` or `created_at` and `order` accepts `asc` or `desc`. Cursor pages return `pages['starting_after']` and `pages['next']`; `nextPage()` and `autoPagingIter()` follow `pages['next']` and preserve cursor suffixes and filters. When tickets are unavailable for the workspace, these reads return `404` (`Gist\Api\NotFoundError`).
+`ticketTypes->list`, `ticketTypes->find`, `ticketStates->list`, `tickets->list`, `tickets->search` and `tickets->find` require the `read_tickets` OAuth scope or a workspace API key; read-only keys are allowed because the API allowlists `POST /tickets/search`. `ticketTypes` and `ticketStates` are single-page lists with no pagination metadata. `tickets->list` and `tickets->search` return a `Gist\Api\Page`; an empty result comes back as `{"tickets":{}}` and an empty page. `tickets->search` sends the `filter_query` array as JSON (always including `[]` when omitted) and puts paging plus `created_since`/`updated_since` Unix-second filters in the query; page links re-POST the original JSON body snapshot, never GET, and a repeated next link stops `autoPagingIter()`. `per_page` defaults to 50 and is capped at 150; `sort` or `order_by` accepts `updated_at` or `created_at` and `order` accepts `asc` or `desc`. Cursor pages return `pages['starting_after']` and `pages['next']`; `nextPage()` and `autoPagingIter()` follow `pages['next']` and preserve cursor suffixes and filters. When tickets are unavailable for the workspace, these reads return `404` (`Gist\Api\NotFoundError`).
 
 ## Assets
 
@@ -788,7 +799,7 @@ foreach ($page->autoPagingIter() as $contact) {
 $allContacts = iterator_to_array($page->autoPagingIter(), false);
 ```
 
-`nextPage()` returns `null` when there is no usable `next` link or fetches exactly one page and returns a new `Page` with the same records key and request method/body. `autoPagingIter()` is lazy, starts with the current page's records, keeps the request method and original JSON body (so `conversations->search` re-POSTs rather than using GET) and stops when a next link repeats a link already followed. Followed links use only their path and query against the configured `baseUrl` origin (preserving any base path prefix once); malformed or unsupported schemes are rejected with `Gist\Api\GistError` before any request, so the token is never sent to a foreign host. Unpaginated list endpoints still return a `Page` with empty pagination metadata and `hasNextPage()` false.
+`nextPage()` returns `null` when there is no usable `next` link or fetches exactly one page and returns a new `Page` with the same records key and request method/body. `autoPagingIter()` is lazy, starts with the current page's records, keeps the request method and original JSON body (so `conversations->search` and `tickets->search` re-POST rather than using GET) and stops when a next link repeats a link already followed. Followed links use only their path and query against the configured `baseUrl` origin (preserving any base path prefix once); malformed or unsupported schemes are rejected with `Gist\Api\GistError` before any request, so the token is never sent to a foreign host. Unpaginated list endpoints still return a `Page` with empty pagination metadata and `hasNextPage()` false.
 
 ### Conversations cursor
 
@@ -870,7 +881,7 @@ The client makes up to `maxRetries` extra attempts (default `2`; `0` disables re
 - **Connection never established** (open timeout, refused connection, DNS failure, unreachable host) on any method retries with backoff `0.5 s × 2^attempt` plus up to 25% jitter, capped at 10 seconds.
 - **GET only** retries failures after the connection is open (read timeouts, connection resets, malformed or truncated responses, TLS errors after connect) and `502`, `503` or `504` responses.
 - **TLS failures while connecting** (for example a certificate that fails verification) are never retried.
-- **POST, PATCH and DELETE are never retried** after the request may have reached the server. `500` and other `4xx` responses are never retried (except `429`). A `503` on POST/PATCH/DELETE (including conversation search and uploads) makes exactly one request. 2xx invalid JSON, 2xx error bodies and 3xx responses are never retried.
+- **POST, PATCH and DELETE are never retried** after the request may have reached the server. `500` and other `4xx` responses are never retried (except `429`). A `503` on POST/PATCH/DELETE (including conversation and ticket search and uploads) makes exactly one request. 2xx invalid JSON, 2xx error bodies and 3xx responses are never retried.
 - Hidden transport retries are disabled: each attempt uses a fresh cURL handle with redirects disabled and TLS verification enabled. Timeouts use the configured `openTimeout` and `readTimeout`. Safe retries reuse the exact request bytes, including multipart upload bodies.
 
 After the last attempt the final error is raised (`Gist\Api\ApiError` subclass, or `Gist\Api\ConnectionError` with its `cause`).
@@ -901,7 +912,7 @@ composer archive --format=zip --dir=/tmp
 ```
 
 - `vendor/bin/phpunit --log-junit build/junit.xml` runs the offline PHPUnit tests and writes the JUnit report to `build/junit.xml`. Automated tests never call the live API.
-- `php scripts/parity.php` checks callable PHP operations and executed PHPUnit cases against the coverage manifest (`scripts/parity/manifest.json`). It reads `build/junit.xml` by default; pass `--junit=PATH` to use another report. When given the path to the shared SDK contract, it also verifies the manifest against the contract; without it, CI verifies the manifest and executed PHPUnit report alone. The manifest covers 144 operations and 470 named cases.
+- `php scripts/parity.php` checks callable PHP operations and executed PHPUnit cases against the coverage manifest (`scripts/parity/manifest.json`). It reads `build/junit.xml` by default; pass `--junit=PATH` to use another report. When given the path to the shared SDK contract, it also verifies the manifest against the contract; without it, CI verifies the manifest and executed PHPUnit report alone. The manifest covers 145 operations and 472 named cases.
 - `composer archive --format=zip --dir=/tmp` builds the distribution archive. Inspect it before release: it should contain only `composer.json`, `LICENSE`, `README.md`, `CHANGELOG.md` and `src/*.php` (development files, tests, scripts and dotfiles are export-ignored). Install the archive in a clean Composer consumer project with `ext-curl` and no development dependencies to verify autoloading, package identity, MIT license and version.
 - CI runs Composer validation, PHPUnit with the JUnit report, PHPStan at maximum level, the parity check and an archive contents check on PHP 8.1 and the latest stable PHP.
 
