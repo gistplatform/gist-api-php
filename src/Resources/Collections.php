@@ -45,4 +45,27 @@ final class Collections extends ResourceBase
 
         return $this->httpDelete($this->path('collections', $collectionId), null, null, null, 'message');
     }
+
+    /**
+     * @param array<string, mixed> $filters
+     */
+    public function contents(mixed $collectionId, array $filters = []): Page
+    {
+        return $this->listAt($this->contentsPath($collectionId), $filters, 'items');
+    }
+
+    public function updateContents(mixed $collectionId, mixed $attrs = null, mixed ...$kwargs): mixed
+    {
+        $path = $this->contentsPath($collectionId);
+        $body = $this->attributes($attrs, $kwargs);
+
+        return $this->httpPatch($path, $body, null, 'success');
+    }
+
+    private function contentsPath(mixed $collectionId): string
+    {
+        $id = $this->requireId($collectionId, 'collection_id');
+
+        return $this->path('collections', $id, 'contents');
+    }
 }

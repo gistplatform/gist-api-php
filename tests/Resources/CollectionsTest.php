@@ -4,12 +4,17 @@ declare(strict_types=1);
 
 namespace Gist\Api\Tests\Resources;
 
+use Gist\Api\ConnectionError;
 use Gist\Api\Internal\HttpRequest;
+use Gist\Api\Internal\TransportFailure;
 use Gist\Api\Page;
+use Gist\Api\PermissionError;
 use Gist\Api\Tests\Support\TestClient;
 use Gist\Api\UnprocessableEntityError;
 use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
+use TypeError;
 
 final class CollectionsTest extends TestCase
 {
@@ -179,6 +184,242 @@ final class CollectionsTest extends TestCase
         }
 
         self::assertSame(1, $client->http->requestCount());
+    }
+
+    public function testRES_321_collections_contents_requests_contents_with_query_params_and_returns_items_list(): void
+    {
+        $client = new TestClient();
+        $url = 'https://api.getgist.com/collections/42/contents?language=en&page=2&per_page=10';
+        $pageMeta = ['first' => $url, 'last' => $url];
+        $items = [
+            [
+                'type' => 'article',
+                'id' => 7,
+                'title' => 'Reset',
+                'language' => 'en',
+                'status' => 'published',
+                'position' => 1,
+            ],
+            [
+                'type' => 'collection',
+                'id' => 8,
+                'name' => 'Guides',
+                'position' => 2,
+            ],
+        ];
+        $client->http->json(200, ['items' => $items, 'page' => $pageMeta]);
+
+        $page = $client->collections->contents('42', ['language' => 'en', 'page' => 2, 'per_page' => 10]);
+
+        self::assertInstanceOf(Page::class, $page);
+        self::assertSame($items, $page->toArray());
+        self::assertSame($pageMeta, $page->pages);
+        $request = $this->assertSingleRequest($client, 'GET', $url, null);
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+    }
+
+    public function testRES_322_collections_contents_preserves_language_when_following_page_next(): void
+    {
+        $client = new TestClient();
+        $firstUrl = 'https://api.getgist.com/collections/42/contents?language=en&page=1&per_page=1';
+        $nextUrl = 'https://api.getgist.com/collections/42/contents?language=en&page=2&per_page=1';
+        $first = [
+            'type' => 'article',
+            'id' => 7,
+            'title' => 'Reset',
+            'language' => 'en',
+            'status' => 'published',
+            'position' => 1,
+        ];
+        $second = [
+            'type' => 'article',
+            'id' => 9,
+            'title' => 'Billing',
+            'language' => 'en',
+            'status' => 'draft',
+            'position' => 2,
+        ];
+        $client->http->json(200, ['items' => [$first], 'page' => ['next' => $nextUrl]]);
+        $client->http->json(200, ['items' => [$second], 'page' => (object) []]);
+
+        $page = $client->collections->contents('42', ['language' => 'en', 'page' => 1, 'per_page' => 1]);
+
+        self::assertInstanceOf(Page::class, $page);
+        self::assertSame([$first], $page->toArray());
+        self::assertSame(['next' => $nextUrl], $page->pages);
+        self::assertTrue($page->hasNextPage());
+        self::assertSame(1, $client->http->requestCount());
+
+        $next = $page->nextPage();
+
+        self::assertInstanceOf(Page::class, $next);
+        self::assertSame([$second], $next->toArray());
+        self::assertSame([], $next->pages);
+        self::assertFalse($next->hasNextPage());
+        self::assertSame(2, $client->http->requestCount());
+        $requests = $client->http->requests();
+        self::assertSame('GET', $requests[0]->method);
+        self::assertSame($firstUrl, $requests[0]->url);
+        self::assertNull($requests[0]->body);
+        self::assertSame('Bearer tok', $requests[0]->headers['Authorization'] ?? null);
+        self::assertSame('GET', $requests[1]->method);
+        self::assertSame($nextUrl, $requests[1]->url);
+        self::assertNull($requests[1]->body);
+        self::assertSame('Bearer tok', $requests[1]->headers['Authorization'] ?? null);
+    }
+
+    public function testRES_323_collections_update_contents_patches_json_and_returns_the_whole_success_body(): void
+    {
+        $client = new TestClient();
+        $client->http->json(200, ['success' => true]);
+
+        $result = $client->collections->updateContents('42', order: ['article_7', 'collection_8']);
+
+        self::assertSame(['success' => true], $result);
+        $request = $this->assertSingleRequest(
+            $client,
+            'PATCH',
+            'https://api.getgist.com/collections/42/contents',
+            '{"order":["article_7","collection_8"]}',
+        );
+        self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+    }
+
+    public function testRES_324_collections_update_contents_moves_mixed_item_shapes_with_position(): void
+    {
+        $client = new TestClient();
+        $client->http->json(200, ['success' => true]);
+        $entries = ['article_7', ['type' => 'collection', 'id' => 8]];
+        $original = $entries;
+
+        $result = $client->collections->updateContents('42', move: $entries, position: 1);
+
+        self::assertSame(['success' => true], $result);
+        self::assertSame($original, $entries);
+        $request = $this->assertSingleRequest(
+            $client,
+            'PATCH',
+            'https://api.getgist.com/collections/42/contents',
+            '{"move":["article_7",{"type":"collection","id":8}],"position":1}',
+        );
+        self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+    }
+
+    public function testCollectionsUpdateContentsRaisesPermissionErrorForReadOnlyKey(): void
+    {
+        $client = new TestClient();
+        $errors = [[
+            'code' => 'action_forbidden',
+            'message' => 'This API key is read only',
+        ]];
+        $client->http->json(403, ['errors' => $errors]);
+
+        try {
+            $client->collections->updateContents('42', order: ['article_7']);
+            self::fail('Expected PermissionError');
+        } catch (PermissionError $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('action_forbidden', $error->apiCode);
+            self::assertSame('This API key is read only', $error->getMessage());
+            self::assertSame($errors, $error->errors);
+        }
+
+        $this->assertSingleRequest(
+            $client,
+            'PATCH',
+            'https://api.getgist.com/collections/42/contents',
+            '{"order":["article_7"]}',
+        );
+    }
+
+    public function testCollectionsUpdateContentsRaisesFlatUnprocessableMessageForInvalidPosition(): void
+    {
+        $client = new TestClient();
+        $client->http->json(422, ['message' => 'Position must be a positive integer']);
+
+        try {
+            $client->collections->updateContents('42', move: ['article_7'], position: 0);
+            self::fail('Expected UnprocessableEntityError');
+        } catch (UnprocessableEntityError $error) {
+            self::assertSame(422, $error->status);
+            self::assertSame('Position must be a positive integer', $error->getMessage());
+        }
+
+        $this->assertSingleRequest(
+            $client,
+            'PATCH',
+            'https://api.getgist.com/collections/42/contents',
+            '{"move":["article_7"],"position":0}',
+        );
+    }
+
+    public function testCollectionsContentsRejectsInvalidCollectionIdsBeforeIo(): void
+    {
+        $client = new TestClient();
+
+        foreach ([null, '', ' ', '.', '..'] as $invalid) {
+            $message = in_array($invalid, [null, '', ' '], true)
+                ? 'collection_id is required'
+                : 'collection_id is invalid';
+            $this->assertInvalidArgument(fn () => $client->collections->contents($invalid), $message);
+            $this->assertInvalidArgument(
+                fn () => $client->collections->updateContents($invalid, order: ['article_7']),
+                $message,
+            );
+        }
+        try {
+            $client->collections->updateContents('42', 'bad');
+            self::fail('Expected TypeError');
+        } catch (TypeError $exception) {
+            self::assertSame('attributes must be an associative array', $exception->getMessage());
+        }
+
+        self::assertSame(0, $client->http->requestCount());
+    }
+
+    public function testCollectionsUpdateContentsDoesNotRetryPatchAfterLostResponse(): void
+    {
+        $client = new TestClient(maxRetries: 2);
+        $cause = new RuntimeException('read timed out');
+        $client->http->fail(TransportFailure::readTimeout($cause));
+
+        try {
+            $client->collections->updateContents('42', order: ['article_7']);
+            self::fail('Expected ConnectionError');
+        } catch (ConnectionError $error) {
+            self::assertSame($cause, $error->cause);
+        }
+
+        $this->assertSingleRequest(
+            $client,
+            'PATCH',
+            'https://api.getgist.com/collections/42/contents',
+            '{"order":["article_7"]}',
+        );
+        self::assertSame([], $client->pauses);
+    }
+
+    public function testCollectionsUpdateContentsRaisesOnHttp200ErrorsWithoutSuccessMarker(): void
+    {
+        $client = new TestClient();
+        $client->http->json(200, ['errors' => ['x']]);
+
+        try {
+            $client->collections->updateContents('42', order: ['article_7']);
+            self::fail('Expected UnprocessableEntityError');
+        } catch (UnprocessableEntityError $error) {
+            self::assertSame(200, $error->status);
+            self::assertSame('x', $error->getMessage());
+        }
+
+        $this->assertSingleRequest(
+            $client,
+            'PATCH',
+            'https://api.getgist.com/collections/42/contents',
+            '{"order":["article_7"]}',
+        );
     }
 
     private function assertSingleRequest(

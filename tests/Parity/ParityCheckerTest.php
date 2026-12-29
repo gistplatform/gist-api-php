@@ -171,7 +171,13 @@ final class ParityCheckerTest extends TestCase
             'article_redirects.update',
             'article_redirects.delete',
         ];
-        $expectedOperations = array_merge($baseOperations, $articleRedirectOperations);
+        $collectionContentOperations = [
+            'collections.contents',
+            'collections.update_contents',
+            'help_center.contents',
+            'help_center.update_contents',
+        ];
+        $expectedOperations = array_merge($baseOperations, $articleRedirectOperations, $collectionContentOperations);
         $articleRedirectCases = [
             'RES-311',
             'RES-312',
@@ -184,15 +190,26 @@ final class ParityCheckerTest extends TestCase
             'RES-319',
             'RES-320',
         ];
+        $collectionContentCases = [
+            'RES-321',
+            'RES-322',
+            'RES-323',
+            'RES-324',
+            'RES-325',
+            'RES-326',
+            'RES-327',
+            'RES-328',
+        ];
         $expectedCases = array_merge(
             array_map(static fn (int $number): string => sprintf('CORE-%03d', $number), range(1, 132)),
             array_map(static fn (int $number): string => sprintf('RES-%03d', $number), range(1, 310)),
-            $articleRedirectCases
+            $articleRedirectCases,
+            $collectionContentCases
         );
 
-        self::assertCount(135, $manifest['operations']);
+        self::assertCount(139, $manifest['operations']);
         self::assertSame($expectedOperations, $manifest['operations']);
-        self::assertCount(452, $manifest['cases']);
+        self::assertCount(460, $manifest['cases']);
         self::assertSame($expectedCases, $manifest['cases']);
         self::assertMatchesRegularExpression('/^[0-9a-f]{64}$/', (string) $manifest['contract_sha256']);
 
