@@ -80,7 +80,7 @@ Invalid options (blank or malformed token, non-HTTP base URL or one with credent
 
 ## Authentication
 
-Use an API key from the Gist dashboard: [Settings → API key](https://app.getgist.com/projects/_/settings/api-key). API keys work on every endpoint (subject to key state and read-only level).
+Use an API key from the Gist dashboard: [Settings → API key](https://app.getgist.com/projects/_/settings/api-key). `ideaIssues->statusEvent` requires OAuth from the linked provider application. Workspace API keys receive HTTP 403 for that operation.
 
 OAuth access tokens work only on the resources an app's scopes cover; elsewhere the API returns `401` (`Gist\Api\AuthenticationError`).
 
