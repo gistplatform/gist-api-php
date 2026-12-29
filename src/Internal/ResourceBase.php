@@ -241,6 +241,26 @@ abstract class ResourceBase
      * @param array<string, mixed> $body
      * @return array<string, mixed>
      */
+    protected function normalizeTicketWriteMaps(array $body): array
+    {
+        $message = $body['message'] ?? null;
+        if (is_array($message) && array_key_exists('from', $message) && $message['from'] === []) {
+            $message['from'] = (object) [];
+            $body['message'] = $message;
+        }
+        foreach (['contact', 'message', 'fields', 'from'] as $field) {
+            if (array_key_exists($field, $body) && $body[$field] === []) {
+                $body[$field] = (object) [];
+            }
+        }
+
+        return $body;
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     * @return array<string, mixed>
+     */
     protected function normalizeAddressMaps(array $body): array
     {
         foreach (['billing_address', 'shipping_address'] as $field) {

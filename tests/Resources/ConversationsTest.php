@@ -4,12 +4,19 @@ declare(strict_types=1);
 
 namespace Gist\Api\Tests\Resources;
 
+use Gist\Api\ApiError;
+use Gist\Api\ConnectionError;
 use Gist\Api\Internal\HttpRequest;
+use Gist\Api\Internal\TransportFailure;
 use Gist\Api\Page;
+use Gist\Api\PermissionError;
 use Gist\Api\ServerError;
 use Gist\Api\Tests\Support\TestClient;
+use Gist\Api\UnprocessableEntityError;
 use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
+use TypeError;
 
 final class ConversationsTest extends TestCase
 {
@@ -618,6 +625,165 @@ final class ConversationsTest extends TestCase
         );
         self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
         self::assertSame('27', $request->headers['Content-Length'] ?? null);
+    }
+
+    public function testRES_343_conversations_convert_to_ticket_posts_conversion_attributes_and_unwraps_the_201_ticket_envelope(): void
+    {
+        $client = new TestClient();
+        $url = 'https://api.getgist.com/conversations/42/convert';
+        $ticket = [
+            'id' => 7,
+            'number' => 42,
+            'kind' => 'customer',
+            'title' => 'Charged twice',
+            'conversation_id' => 42,
+            'team_assigned_id' => null,
+            'teammate_assigned_id' => null,
+        ];
+        $body = '{"ticket_type_id":9,"title":"Charged twice","skip_notifications":false,"teammate_id":5}';
+        $client->http->json(201, ['ticket' => $ticket]);
+
+        $result = $client->conversations->convertToTicket(
+            42,
+            ticket_type_id: 9,
+            title: 'Charged twice',
+            skip_notifications: false,
+            teammate_id: 5,
+        );
+
+        self::assertSame($ticket, $result);
+        $request = $this->assertSingleRequest($client, 'POST', $url, $body);
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+        self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+    }
+
+    public function testRES_344_conversations_convert_to_ticket_keeps_the_existing_ticket_in_a_duplicate_conversions_409_error(): void
+    {
+        $client = new TestClient();
+        $url = 'https://api.getgist.com/conversations/42/convert';
+        $payload = '{"ticket_type_id":9}';
+        $ticket = [
+            'id' => 7,
+            'number' => 42,
+            'kind' => 'customer',
+            'title' => 'Charged twice',
+            'conversation_id' => 42,
+            'team_assigned_id' => null,
+            'teammate_assigned_id' => null,
+        ];
+        $client->http->json(201, ['ticket' => $ticket]);
+        $client->http->json(409, ['ticket' => $ticket]);
+
+        $first = $client->conversations->convertToTicket(42, ticket_type_id: 9);
+        self::assertSame($ticket, $first);
+
+        try {
+            $client->conversations->convertToTicket(42, ticket_type_id: 9);
+            self::fail('Expected ApiError');
+        } catch (ApiError $error) {
+            self::assertSame(ApiError::class, $error::class);
+            self::assertSame(409, $error->status);
+            self::assertSame('HTTP 409', $error->getMessage());
+            $body = json_decode((string) $error->body, true, 512, JSON_THROW_ON_ERROR);
+            self::assertSame(['ticket' => $ticket], $body);
+        }
+
+        self::assertSame(2, $client->http->requestCount());
+        foreach ($client->http->requests() as $request) {
+            self::assertSame('POST', $request->method);
+            self::assertSame($url, $request->url);
+            self::assertSame($payload, $request->body);
+            self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+            self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+        }
+    }
+
+    public function testConversationsConvertToTicketRejectsInvalidIdsAndNonMapAttributesBeforeIo(): void
+    {
+        $client = new TestClient();
+
+        foreach ([null, '', ' ', '.', '..'] as $invalid) {
+            $message = in_array($invalid, [null, '', ' '], true)
+                ? 'conversation_id is required'
+                : 'conversation_id is invalid';
+            $this->assertInvalidArgument(
+                fn () => $client->conversations->convertToTicket($invalid, ticket_type_id: 9),
+                $message,
+            );
+        }
+        try {
+            $client->conversations->convertToTicket(42, 'bad');
+            self::fail('Expected TypeError');
+        } catch (TypeError $exception) {
+            self::assertSame('attributes must be an associative array', $exception->getMessage());
+        }
+
+        self::assertSame(0, $client->http->requestCount());
+    }
+
+    public function testConversationsConvertToTicketMapsValidationScopeDenialAndNeverReplaysLostConversions(): void
+    {
+        $url = 'https://api.getgist.com/conversations/42/convert';
+        $payload = '{"ticket_type_id":9}';
+        $errors = [[
+            'code' => 'not_valid',
+            'field' => 'title',
+            'value' => null,
+            'message' => 'Enter a title.',
+        ]];
+        $client = new TestClient();
+        $client->http->json(422, ['errors' => $errors]);
+        $client->http->json(403, ['errors' => [['code' => 'action_forbidden', 'message' => 'Forbidden']]]);
+
+        try {
+            $client->conversations->convertToTicket(42, ticket_type_id: 9, title: '');
+            self::fail('Expected UnprocessableEntityError');
+        } catch (UnprocessableEntityError $error) {
+            self::assertSame(422, $error->status);
+            self::assertSame('not_valid', $error->apiCode);
+            self::assertSame('Enter a title.', $error->getMessage());
+            self::assertSame($errors, $error->errors);
+        }
+        try {
+            $client->conversations->convertToTicket(42, ticket_type_id: 9);
+            self::fail('Expected PermissionError');
+        } catch (PermissionError $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('action_forbidden', $error->apiCode);
+            self::assertSame('Forbidden', $error->getMessage());
+        }
+        self::assertSame(2, $client->http->requestCount());
+        $requests = $client->http->requests();
+        self::assertSame($url, $requests[0]->url);
+        self::assertSame('{"ticket_type_id":9,"title":""}', $requests[0]->body);
+        self::assertSame($url, $requests[1]->url);
+        self::assertSame($payload, $requests[1]->body);
+
+        $retrying = new TestClient(maxRetries: 2);
+        $lostUrl = 'https://api.getgist.com/conversations/43/convert';
+        $cause = new RuntimeException('read timed out');
+        $retrying->http->fail(TransportFailure::readTimeout($cause));
+        try {
+            $retrying->conversations->convertToTicket(43, ticket_type_id: 9);
+            self::fail('Expected ConnectionError');
+        } catch (ConnectionError $error) {
+            self::assertSame($cause, $error->cause);
+        }
+        $this->assertSingleRequest($retrying, 'POST', $lostUrl, $payload);
+        self::assertSame([], $retrying->pauses);
+
+        $unavailable = new TestClient(maxRetries: 2);
+        $unavailableUrl = 'https://api.getgist.com/conversations/44/convert';
+        $unavailable->http->json(503, ['status' => 'error', 'errors' => 'Unavailable']);
+        try {
+            $unavailable->conversations->convertToTicket(44, ticket_type_id: 9);
+            self::fail('Expected ServerError');
+        } catch (ServerError $error) {
+            self::assertSame(503, $error->status);
+            self::assertSame('Unavailable', $error->getMessage());
+        }
+        $this->assertSingleRequest($unavailable, 'POST', $unavailableUrl, $payload);
+        self::assertSame([], $unavailable->pauses);
     }
 
     private function assertSingleRequest(

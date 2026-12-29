@@ -37,4 +37,19 @@ final class Tickets extends ResourceBase
 
         return $this->httpGet($this->path('tickets', $ticketId), null, 'ticket');
     }
+
+    public function create(mixed $attrs = null, mixed ...$kwargs): mixed
+    {
+        $body = $this->normalizeTicketWriteMaps($this->attributes($attrs, $kwargs));
+
+        return $this->httpPost('/tickets', $body, 'ticket');
+    }
+
+    public function update(mixed $id, mixed $attrs = null, mixed ...$kwargs): mixed
+    {
+        $ticketId = $this->requireId($id);
+        $body = $this->normalizeTicketWriteMaps($this->attributes($attrs, $kwargs));
+
+        return $this->httpPatch($this->path('tickets', $ticketId), $body, 'ticket');
+    }
 }

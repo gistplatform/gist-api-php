@@ -53,6 +53,18 @@ final class Conversations extends ResourceBase
         return $this->httpPatch($this->path('conversations', $conversationId), $body, 'conversation');
     }
 
+    public function convertToTicket(mixed $conversationId, mixed $attrs = null, mixed ...$kwargs): mixed
+    {
+        $conversationId = $this->requireId($conversationId, 'conversation_id');
+        $body = $this->normalizeTicketWriteMaps($this->attributes($attrs, $kwargs));
+
+        return $this->httpPost(
+            $this->path('conversations', $conversationId, 'convert'),
+            $body,
+            'ticket',
+        );
+    }
+
     public function delete(mixed $id): mixed
     {
         $conversationId = $this->requireId($id);

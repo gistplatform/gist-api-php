@@ -6,7 +6,9 @@ namespace Gist\Api\Tests\Resources;
 
 use Gist\Api\AuthenticationError;
 use Gist\Api\BadRequestError;
+use Gist\Api\ConnectionError;
 use Gist\Api\Internal\HttpRequest;
+use Gist\Api\Internal\TransportFailure;
 use Gist\Api\NotFoundError;
 use Gist\Api\Page;
 use Gist\Api\PermissionError;
@@ -15,6 +17,8 @@ use Gist\Api\Tests\Support\TestClient;
 use Gist\Api\UnprocessableEntityError;
 use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
+use TypeError;
 
 final class TicketsTest extends TestCase
 {
@@ -698,6 +702,292 @@ final class TicketsTest extends TestCase
         self::assertSame('https://api.getgist.com/tickets/search?page=2', $request->url);
         self::assertSame($original, $request->body);
         self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+    }
+
+    public function testRES_341_tickets_create_posts_a_customer_ticket_with_contact_message_actor_and_fields_and_unwraps_the_201_ticket_envelope(): void
+    {
+        $client = new TestClient();
+        $url = 'https://api.getgist.com/tickets';
+        $customerTicket = array_merge($this->ticket(), [
+            'id' => 7,
+            'kind' => 'customer',
+            'title' => 'Refund',
+            'description' => 'Charged twice',
+            'company_id' => 12,
+            'team_assigned_id' => null,
+            'linked_conversation_id' => null,
+        ]);
+        $fields = ['14' => 'Size', '15' => true];
+        $body = '{"ticket_type_id":9,"ticket_state_id":3,"company_id":12,"title":"Refund",'
+            . '"description":"Charged twice","fields":{"14":"Size","15":true},"skip_notifications":false,'
+            . '"contact":{"email":"ada@example.com"},'
+            . '"message":{"body":"I was charged twice","from":{"type":"contact"}},"teammate_id":5}';
+        $client->http->json(201, ['ticket' => $customerTicket]);
+
+        $result = $client->tickets->create(
+            ticket_type_id: 9,
+            ticket_state_id: 3,
+            company_id: 12,
+            title: 'Refund',
+            description: 'Charged twice',
+            fields: $fields,
+            skip_notifications: false,
+            contact: ['email' => 'ada@example.com'],
+            message: ['body' => 'I was charged twice', 'from' => ['type' => 'contact']],
+            teammate_id: 5,
+        );
+
+        self::assertSame($customerTicket, $result);
+        self::assertSame(['14' => 'Size', '15' => true], $fields);
+        $request = $this->assertSingleRequest($client, 'POST', $url, $body);
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+        self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+    }
+
+    public function testRES_342_tickets_create_creates_internal_tickets_with_omitted_and_explicit_null_team_and_a_customer_message_from_a_teammate(): void
+    {
+        $client = new TestClient();
+        $url = 'https://api.getgist.com/tickets';
+        $internalTicket = array_merge($this->ticket(), [
+            'id' => 8,
+            'title' => 'Stock',
+            'team_assigned_id' => 6,
+            'teammate_assigned_id' => 5,
+        ]);
+        $nullTeamTicket = array_merge($internalTicket, ['id' => 9, 'team_assigned_id' => null]);
+        $customerTicket = array_merge($this->ticket(), [
+            'id' => 10,
+            'kind' => 'customer',
+            'title' => 'Follow up',
+            'team_assigned_id' => null,
+            'teammate_assigned_id' => null,
+        ]);
+        $client->http->json(201, ['ticket' => $internalTicket]);
+        $client->http->json(201, ['ticket' => $nullTeamTicket]);
+        $client->http->json(201, ['ticket' => $customerTicket]);
+
+        $first = $client->tickets->create(
+            ticket_type_id: 10,
+            title: 'Stock',
+            contact: ['id' => 42],
+            conversation_id: 77,
+            teammate_assigned_id: 5,
+            from: ['type' => 'bot'],
+        );
+        $second = $client->tickets->create(
+            ticket_type_id: 10,
+            title: 'Stock',
+            contact: ['id' => 42],
+            conversation_id: 77,
+            team_assigned_id: null,
+            teammate_assigned_id: 5,
+            from: ['type' => 'bot'],
+        );
+        $third = $client->tickets->create(
+            ticket_type_id: 9,
+            title: 'Follow up',
+            contact: ['user_id' => 'buyer-1'],
+            message: [
+                'body' => 'We are on it',
+                'from' => ['type' => 'teammate', 'email' => 'ada@example.com'],
+            ],
+            email: 'ada@example.com',
+            skip_notifications: false,
+        );
+
+        self::assertSame(6, $first['team_assigned_id']);
+        self::assertArrayHasKey('team_assigned_id', $second);
+        self::assertNull($second['team_assigned_id']);
+        self::assertSame($customerTicket, $third);
+        self::assertSame(3, $client->http->requestCount());
+        $expectedBodies = [
+            '{"ticket_type_id":10,"title":"Stock","contact":{"id":42},"conversation_id":77,'
+                . '"teammate_assigned_id":5,"from":{"type":"bot"}}',
+            '{"ticket_type_id":10,"title":"Stock","contact":{"id":42},"conversation_id":77,'
+                . '"team_assigned_id":null,"teammate_assigned_id":5,"from":{"type":"bot"}}',
+            '{"ticket_type_id":9,"title":"Follow up","contact":{"user_id":"buyer-1"},'
+                . '"message":{"body":"We are on it","from":{"type":"teammate","email":"ada@example.com"}},'
+                . '"email":"ada@example.com","skip_notifications":false}',
+        ];
+        foreach ($client->http->requests() as $index => $request) {
+            self::assertSame('POST', $request->method);
+            self::assertSame($url, $request->url);
+            self::assertSame($expectedBodies[$index], $request->body);
+            self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+            self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+        }
+    }
+
+    public function testRES_345_tickets_update_patches_ticket_attributes_and_unwraps_the_ticket_envelope(): void
+    {
+        $client = new TestClient();
+        $url = 'https://api.getgist.com/tickets/7';
+        $updated = array_merge($this->ticket(), [
+            'title' => 'Recount',
+            'description' => null,
+            'company_id' => 12,
+        ]);
+        $body = '{"title":"Recount","description":null,"company_id":12,"ticket_state_id":3,'
+            . '"ticket_type_id":9,"from":{"type":"bot"}}';
+        $client->http->json(200, ['ticket' => $updated]);
+
+        $result = $client->tickets->update(
+            7,
+            title: 'Recount',
+            description: null,
+            company_id: 12,
+            ticket_state_id: 3,
+            ticket_type_id: 9,
+            from: ['type' => 'bot'],
+        );
+
+        self::assertSame($updated, $result);
+        $request = $this->assertSingleRequest($client, 'PATCH', $url, $body);
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+        self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+    }
+
+    public function testRES_346_tickets_update_preserves_false_skip_notifications_and_custom_fields_without_adding_contact_message_or_assignment_overrides(): void
+    {
+        $client = new TestClient();
+        $url = 'https://api.getgist.com/tickets/7';
+        $fields = ['14' => 'Billing', '15' => null, '16' => 3, '17' => false];
+        $updated = array_merge($this->ticket(), ['title' => 'Recount']);
+        $body = '{"title":"Recount","fields":{"14":"Billing","15":null,"16":3,"17":false},'
+            . '"skip_notifications":false,"from":{"type":"teammate","teammate_id":5}}';
+        $client->http->json(200, ['ticket' => $updated]);
+
+        $result = $client->tickets->update(
+            7,
+            title: 'Recount',
+            fields: $fields,
+            skip_notifications: false,
+            from: ['type' => 'teammate', 'teammate_id' => 5],
+        );
+
+        self::assertSame($updated, $result);
+        self::assertSame(['14' => 'Billing', '15' => null, '16' => 3, '17' => false], $fields);
+        $request = $this->assertSingleRequest($client, 'PATCH', $url, $body);
+        $decoded = json_decode((string) $request->body, true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($decoded);
+        foreach (['contact', 'message', 'conversation_id', 'team_assigned_id', 'teammate_assigned_id'] as $forbidden) {
+            self::assertArrayNotHasKey($forbidden, $decoded);
+        }
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+        self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+    }
+
+    public function testTicketWritesRejectInvalidUpdateIdsAndNonMapAttributesBeforeIo(): void
+    {
+        $client = new TestClient();
+
+        foreach ([null, '', ' ', '.', '..'] as $invalid) {
+            $message = in_array($invalid, [null, '', ' '], true) ? 'id is required' : 'id is invalid';
+            $this->assertInvalidArgument(fn () => $client->tickets->update($invalid, title: 'Changed'), $message);
+        }
+        try {
+            $client->tickets->create('bad');
+            self::fail('Expected TypeError');
+        } catch (TypeError $exception) {
+            self::assertSame('attributes must be an associative array', $exception->getMessage());
+        }
+
+        self::assertSame(0, $client->http->requestCount());
+    }
+
+    public function testTicketWritesMapValidationScopeDenialAndNeverReplayLostWrites(): void
+    {
+        $client = new TestClient();
+        $createUrl = 'https://api.getgist.com/tickets';
+        $updateUrl = 'https://api.getgist.com/tickets/7';
+        $invalidPayload = '{"ticket_type_id":9,"title":"","contact":{"id":42}}';
+        $deniedPayload = '{"ticket_type_id":9,"title":"Denied","contact":{"id":42}}';
+        $validationError = [
+            'code' => 'not_valid',
+            'field' => 'title',
+            'value' => null,
+            'message' => 'Enter a title.',
+        ];
+        $client->http->json(422, ['errors' => [$validationError]]);
+        $client->http->json(403, ['errors' => [['code' => 'action_forbidden', 'message' => 'Forbidden']]]);
+        $client->http->json(403, ['errors' => [['code' => 'action_forbidden', 'message' => 'Forbidden']]]);
+
+        try {
+            $client->tickets->create(ticket_type_id: 9, title: '', contact: ['id' => 42]);
+            self::fail('Expected UnprocessableEntityError');
+        } catch (UnprocessableEntityError $error) {
+            self::assertSame(422, $error->status);
+            self::assertSame('not_valid', $error->apiCode);
+            self::assertSame('Enter a title.', $error->getMessage());
+            self::assertSame([$validationError], $error->errors);
+        }
+        try {
+            $client->tickets->create(ticket_type_id: 9, title: 'Denied', contact: ['id' => 42]);
+            self::fail('Expected PermissionError');
+        } catch (PermissionError $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('action_forbidden', $error->apiCode);
+            self::assertSame('Forbidden', $error->getMessage());
+        }
+        try {
+            $client->tickets->update(7, title: 'Denied');
+            self::fail('Expected PermissionError');
+        } catch (PermissionError $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('action_forbidden', $error->apiCode);
+            self::assertSame('Forbidden', $error->getMessage());
+        }
+        self::assertSame(3, $client->http->requestCount());
+        $requests = $client->http->requests();
+        self::assertSame('POST', $requests[0]->method);
+        self::assertSame($createUrl, $requests[0]->url);
+        self::assertSame($invalidPayload, $requests[0]->body);
+        self::assertSame('POST', $requests[1]->method);
+        self::assertSame($createUrl, $requests[1]->url);
+        self::assertSame($deniedPayload, $requests[1]->body);
+        self::assertSame('PATCH', $requests[2]->method);
+        self::assertSame($updateUrl, $requests[2]->url);
+        self::assertSame('{"title":"Denied"}', $requests[2]->body);
+
+        $retrying = new TestClient(maxRetries: 2);
+        $cause = new RuntimeException('read timed out');
+        $lostCreate = '{"ticket_type_id":9,"title":"Lost","contact":{"id":42}}';
+        $retrying->http->fail(TransportFailure::readTimeout($cause));
+        $retrying->http->fail(TransportFailure::readTimeout($cause));
+        $retrying->http->json(503, ['status' => 'error', 'errors' => 'Unavailable']);
+
+        try {
+            $retrying->tickets->create(ticket_type_id: 9, title: 'Lost', contact: ['id' => 42]);
+            self::fail('Expected ConnectionError');
+        } catch (ConnectionError $error) {
+            self::assertSame($cause, $error->cause);
+        }
+        try {
+            $retrying->tickets->update(8, title: 'Lost');
+            self::fail('Expected ConnectionError');
+        } catch (ConnectionError $error) {
+            self::assertSame($cause, $error->cause);
+        }
+        try {
+            $retrying->tickets->update(9, title: 'Unavailable');
+            self::fail('Expected ServerError');
+        } catch (ServerError $error) {
+            self::assertSame(503, $error->status);
+            self::assertSame('Unavailable', $error->getMessage());
+        }
+
+        self::assertSame(3, $retrying->http->requestCount());
+        self::assertSame([], $retrying->pauses);
+        $retryingRequests = $retrying->http->requests();
+        self::assertSame('POST', $retryingRequests[0]->method);
+        self::assertSame($createUrl, $retryingRequests[0]->url);
+        self::assertSame($lostCreate, $retryingRequests[0]->body);
+        self::assertSame('PATCH', $retryingRequests[1]->method);
+        self::assertSame('https://api.getgist.com/tickets/8', $retryingRequests[1]->url);
+        self::assertSame('{"title":"Lost"}', $retryingRequests[1]->body);
+        self::assertSame('PATCH', $retryingRequests[2]->method);
+        self::assertSame('https://api.getgist.com/tickets/9', $retryingRequests[2]->url);
+        self::assertSame('{"title":"Unavailable"}', $retryingRequests[2]->body);
     }
 
     /**

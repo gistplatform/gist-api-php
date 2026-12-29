@@ -388,6 +388,27 @@ final class WireShapesTest extends TestCase
                 'news_item',
                 200,
             ],
+            'tickets.create' => [
+                fn (TestClient $c) => $c->tickets->create(),
+                'POST',
+                'https://api.getgist.com/tickets',
+                'ticket',
+                201,
+            ],
+            'conversations.convert_to_ticket' => [
+                fn (TestClient $c) => $c->conversations->convertToTicket(5),
+                'POST',
+                'https://api.getgist.com/conversations/5/convert',
+                'ticket',
+                201,
+            ],
+            'tickets.update' => [
+                fn (TestClient $c) => $c->tickets->update(5),
+                'PATCH',
+                'https://api.getgist.com/tickets/5',
+                'ticket',
+                200,
+            ],
         ];
 
         foreach ($cases as $label => [$call, $method, $url, $envelope, $status]) {
@@ -396,6 +417,50 @@ final class WireShapesTest extends TestCase
 
             self::assertSame(['id' => 1], $call($client), $label);
             $this->assertSingleRequest($client, $method, $url, '{}');
+        }
+    }
+
+    public function testTicketWritesEncodeEmptyMapsAndKeepCallerInput(): void
+    {
+        $operations = [
+            'tickets.create' => [
+                fn (TestClient $c, array $attrs) => $c->tickets->create($attrs),
+                'POST',
+                'https://api.getgist.com/tickets',
+                201,
+            ],
+            'conversations.convert_to_ticket' => [
+                fn (TestClient $c, array $attrs) => $c->conversations->convertToTicket(5, $attrs),
+                'POST',
+                'https://api.getgist.com/conversations/5/convert',
+                201,
+            ],
+            'tickets.update' => [
+                fn (TestClient $c, array $attrs) => $c->tickets->update(5, $attrs),
+                'PATCH',
+                'https://api.getgist.com/tickets/5',
+                200,
+            ],
+        ];
+        $expectedBody = '{"ticket_type_id":9,"contact":{},"message":{"body":"x","from":{}},"fields":{},"from":{}}';
+
+        foreach ($operations as $label => [$call, $method, $url, $status]) {
+            $client = new TestClient();
+            $client->http->json($status, ['ticket' => ['id' => 1]]);
+            $attrs = [
+                'ticket_type_id' => 9,
+                'contact' => [],
+                'message' => ['body' => 'x', 'from' => []],
+                'fields' => [],
+                'from' => [],
+            ];
+            $original = $attrs;
+
+            $result = $call($client, $attrs);
+
+            self::assertSame(['id' => 1], $result, $label);
+            $this->assertSingleRequest($client, $method, $url, $expectedBody);
+            self::assertSame($original, $attrs, $label . ' mutated input');
         }
     }
 
