@@ -37,4 +37,54 @@ final class IdeaIssues extends ResourceBase
 
         return $this->httpPost($this->path('ideas', $id, 'issues'), $body, null, 'issues');
     }
+
+    public function update(mixed $ideaId, mixed $issueId, mixed $attrs = null, mixed ...$kwargs): mixed
+    {
+        return $this->httpPatch(
+            $this->issuePath($ideaId, $issueId),
+            $this->attributes($attrs, $kwargs),
+            null,
+            'issues',
+        );
+    }
+
+    public function refresh(mixed $ideaId, mixed $issueId): mixed
+    {
+        return $this->request(
+            'POST',
+            $this->issuePath($ideaId, $issueId) . '/refresh',
+            null,
+            null,
+            'issues',
+        );
+    }
+
+    public function statusEvent(mixed $ideaId, mixed $issueId, mixed $attrs = null, mixed ...$kwargs): mixed
+    {
+        return $this->httpPost(
+            $this->issuePath($ideaId, $issueId) . '/status',
+            $this->attributes($attrs, $kwargs),
+            null,
+            'accepted',
+        );
+    }
+
+    public function unlink(mixed $ideaId, mixed $issueId, mixed $attrs = null, mixed ...$kwargs): mixed
+    {
+        return $this->httpDelete(
+            $this->issuePath($ideaId, $issueId),
+            null,
+            $this->attributes($attrs, $kwargs),
+            null,
+            'issues',
+        );
+    }
+
+    private function issuePath(mixed $ideaId, mixed $issueId): string
+    {
+        $idea = $this->requireId($ideaId, 'idea_id');
+        $issue = $this->requireId($issueId, 'issue_id');
+
+        return $this->path('ideas', $idea, 'issues', $issue);
+    }
 }

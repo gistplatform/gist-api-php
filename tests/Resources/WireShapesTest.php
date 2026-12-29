@@ -498,6 +498,76 @@ final class WireShapesTest extends TestCase
         }
     }
 
+    public function testIdeaIssueSyncWritesReturnWholeBodiesAndSendExactWireBodies(): void
+    {
+        $updated = [
+            'issues' => [['id' => 7, 'provider' => 'linear', 'sync' => false]],
+            'providers' => [],
+            'extra' => 'kept',
+        ];
+        $accepted = ['accepted' => true, 'detail' => 'kept'];
+
+        $client = new TestClient();
+        $client->http->json(200, $updated);
+        self::assertSame($updated, $client->ideaIssues->update(42, 7, sync: false, confirm: true));
+        $this->assertSingleRequest(
+            $client,
+            'PATCH',
+            'https://api.getgist.com/ideas/42/issues/7',
+            '{"sync":false,"confirm":true}',
+        );
+
+        $client = new TestClient();
+        $client->http->json(200, $updated);
+        self::assertSame($updated, $client->ideaIssues->refresh(42, 7));
+        $this->assertSingleRequest(
+            $client,
+            'POST',
+            'https://api.getgist.com/ideas/42/issues/7/refresh',
+            null,
+        );
+
+        $client = new TestClient('oauth-provider-27');
+        $client->http->json(200, $accepted);
+        $attrs = [
+            'delivery_id' => '123e4567-e89b-12d3-a456-426614174000',
+            'timestamp' => 1_800_000_000,
+            'external_id' => 'ext-7',
+            'state_type' => 'completed',
+        ];
+        $original = $attrs;
+        self::assertSame($accepted, $client->ideaIssues->statusEvent(42, 7, $attrs));
+        $request = $this->assertSingleRequest(
+            $client,
+            'POST',
+            'https://api.getgist.com/ideas/42/issues/7/status',
+            '{"delivery_id":"123e4567-e89b-12d3-a456-426614174000","timestamp":1800000000,'
+            . '"external_id":"ext-7","state_type":"completed"}',
+        );
+        self::assertSame('Bearer oauth-provider-27', $request->headers['Authorization'] ?? null);
+        self::assertSame($original, $attrs);
+
+        $client = new TestClient();
+        $client->http->json(200, $updated);
+        self::assertSame($updated, $client->ideaIssues->unlink(42, 7, confirm: true));
+        $this->assertSingleRequest(
+            $client,
+            'DELETE',
+            'https://api.getgist.com/ideas/42/issues/7',
+            '{"confirm":true}',
+        );
+
+        $client = new TestClient();
+        $client->http->json(200, $updated);
+        self::assertSame($updated, $client->ideaIssues->unlink(42, 8));
+        $this->assertSingleRequest(
+            $client,
+            'DELETE',
+            'https://api.getgist.com/ideas/42/issues/8',
+            '{}',
+        );
+    }
+
     public function testTicketWritesEncodeEmptyMapsAndKeepCallerInput(): void
     {
         $operations = [

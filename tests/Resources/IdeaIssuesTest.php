@@ -367,6 +367,311 @@ final class IdeaIssuesTest extends TestCase
         );
     }
 
+    public function testRES_381_idea_issues_update_patches_sync_false_with_explicit_confirmation_and_returns_the_whole_updated_list_result(): void
+    {
+        $client = new TestClient();
+        $body = $this->updatedList();
+        $client->http->json(200, $body);
+
+        $result = $client->ideaIssues->update(42, 7, sync: false, confirm: true);
+
+        self::assertSame($body, $result);
+        self::assertSame([$this->providerSummary()], $result['providers']);
+        self::assertSame($this->githubDestination(), $result['github_destination']);
+        self::assertSame($this->jiraDestination(), $result['jira_destination']);
+        self::assertSame('kept', $result['extra']);
+        self::assertNotInstanceOf(Page::class, $result);
+        self::assertArrayNotHasKey('next_page', $result);
+        $request = $this->assertSingleRequest(
+            $client,
+            'PATCH',
+            'https://api.getgist.com/ideas/42/issues/7',
+            '{"sync":false,"confirm":true}',
+        );
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+    }
+
+    public function testRES_382_idea_issues_update_maps_missing_permission_and_read_only_refusals_without_retrying(): void
+    {
+        $readonly = new TestClient('sk-gist-read-only');
+        $client = new TestClient();
+        $readOnlyError = [
+            'errors' => [['code' => 'action_forbidden', 'message' => 'This API key is read only']],
+        ];
+        $forbidden = [
+            'errors' => [['code' => 'action_forbidden', 'message' => 'Feedback access denied']],
+        ];
+        $readonly->http->json(403, $readOnlyError);
+        $client->http->json(403, $forbidden);
+
+        try {
+            $readonly->ideaIssues->update(42, 7, sync: true, confirm: true);
+            self::fail('Expected PermissionError');
+        } catch (PermissionError $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('action_forbidden', $error->apiCode);
+            self::assertSame('This API key is read only', $error->getMessage());
+            self::assertSame($readOnlyError['errors'], $error->errors);
+        }
+        try {
+            $client->ideaIssues->update(43, 7, sync: true, confirm: true);
+            self::fail('Expected PermissionError');
+        } catch (PermissionError $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('action_forbidden', $error->apiCode);
+            self::assertSame('Feedback access denied', $error->getMessage());
+            self::assertSame($forbidden['errors'], $error->errors);
+        }
+
+        self::assertSame([], $readonly->pauses);
+        self::assertSame([], $client->pauses);
+        $readonlyRequest = $this->assertSingleRequest(
+            $readonly,
+            'PATCH',
+            'https://api.getgist.com/ideas/42/issues/7',
+            '{"sync":true,"confirm":true}',
+            'Bearer sk-gist-read-only',
+        );
+        self::assertSame('Bearer sk-gist-read-only', $readonlyRequest->headers['Authorization'] ?? null);
+        $request = $this->assertSingleRequest(
+            $client,
+            'PATCH',
+            'https://api.getgist.com/ideas/43/issues/7',
+            '{"sync":true,"confirm":true}',
+        );
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+    }
+
+    public function testRES_383_idea_issues_refresh_posts_no_attributes_and_returns_the_whole_updated_list_result(): void
+    {
+        $client = new TestClient();
+        $body = $this->updatedList();
+        $client->http->json(200, $body);
+
+        $result = $client->ideaIssues->refresh(42, 7);
+
+        self::assertSame($body, $result);
+        self::assertSame([$this->providerSummary()], $result['providers']);
+        self::assertSame($this->githubDestination(), $result['github_destination']);
+        self::assertSame($this->jiraDestination(), $result['jira_destination']);
+        self::assertSame('kept', $result['extra']);
+        self::assertNotInstanceOf(Page::class, $result);
+        self::assertArrayNotHasKey('next_page', $result);
+        $request = $this->assertSingleRequest(
+            $client,
+            'POST',
+            'https://api.getgist.com/ideas/42/issues/7/refresh',
+            null,
+        );
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+        self::assertArrayNotHasKey('Content-Type', $request->headers);
+        self::assertArrayNotHasKey('Content-Length', $request->headers);
+    }
+
+    public function testRES_384_idea_issues_refresh_makes_one_post_and_surfaces_provider_503_without_retry(): void
+    {
+        $client = new TestClient(maxRetries: 2);
+        $unavailable = [
+            'errors' => [[
+                'code' => 'service_unavailable',
+                'message' => 'The issue provider is temporarily unavailable',
+            ]],
+        ];
+        $client->http->json(503, $unavailable);
+
+        try {
+            $client->ideaIssues->refresh(42, 8);
+            self::fail('Expected ServerError');
+        } catch (ServerError $error) {
+            self::assertSame(503, $error->status);
+            self::assertSame('service_unavailable', $error->apiCode);
+            self::assertSame('The issue provider is temporarily unavailable', $error->getMessage());
+            self::assertSame($unavailable['errors'], $error->errors);
+        }
+
+        self::assertSame([], $client->pauses);
+        $request = $this->assertSingleRequest(
+            $client,
+            'POST',
+            'https://api.getgist.com/ideas/42/issues/8/refresh',
+            null,
+        );
+        self::assertArrayNotHasKey('Content-Type', $request->headers);
+    }
+
+    public function testRES_385_idea_issues_status_event_posts_the_caller_event_and_returns_the_whole_accepted_body(): void
+    {
+        $provider = new TestClient('oauth-provider-27');
+        $body = ['accepted' => true, 'detail' => 'kept'];
+        $provider->http->json(200, $body);
+
+        $result = $provider->ideaIssues->statusEvent(
+            42,
+            7,
+            delivery_id: '123e4567-e89b-12d3-a456-426614174000',
+            timestamp: 1_800_000_000,
+            external_id: 'ext-7',
+            state_type: 'completed',
+        );
+
+        self::assertSame($body, $result);
+        self::assertTrue($result['accepted']);
+        self::assertSame('kept', $result['detail']);
+        self::assertNotInstanceOf(Page::class, $result);
+        self::assertArrayNotHasKey('next_page', $result);
+        $request = $this->assertSingleRequest(
+            $provider,
+            'POST',
+            'https://api.getgist.com/ideas/42/issues/7/status',
+            '{"delivery_id":"123e4567-e89b-12d3-a456-426614174000","timestamp":1800000000,'
+            . '"external_id":"ext-7","state_type":"completed"}',
+            'Bearer oauth-provider-27',
+        );
+        self::assertSame('Bearer oauth-provider-27', $request->headers['Authorization'] ?? null);
+    }
+
+    public function testRES_386_idea_issues_status_event_preserves_fixed_delivery_input_for_duplicates_and_separates_workspace_other_oauth_and_matching_grants(): void
+    {
+        $provider = new TestClient('oauth-provider-27');
+        $workspace = new TestClient();
+        $other = new TestClient('oauth-other-app');
+        $attrs = [
+            'delivery_id' => '123e4567-e89b-12d3-a456-426614174000',
+            'timestamp' => 1_800_000_000,
+            'external_id' => 'ext-7',
+            'state_type' => 'completed',
+        ];
+        $original = $attrs;
+        $body = '{"delivery_id":"123e4567-e89b-12d3-a456-426614174000","timestamp":1800000000,'
+            . '"external_id":"ext-7","state_type":"completed"}';
+        $forbidden = [
+            'errors' => [['code' => 'action_forbidden', 'message' => 'Feedback access denied']],
+        ];
+        $provider->http->json(200, ['accepted' => true]);
+        $provider->http->json(200, ['accepted' => true]);
+        $workspace->http->json(403, $forbidden);
+        $other->http->json(403, $forbidden);
+
+        self::assertSame(['accepted' => true], $provider->ideaIssues->statusEvent(42, 7, $attrs));
+        self::assertSame(['accepted' => true], $provider->ideaIssues->statusEvent(42, 7, $attrs));
+        foreach ([[$workspace, 43], [$other, 44]] as [$client, $ideaId]) {
+            try {
+                $client->ideaIssues->statusEvent($ideaId, 7, $attrs);
+                self::fail('Expected PermissionError');
+            } catch (PermissionError $error) {
+                self::assertSame(403, $error->status);
+                self::assertSame('action_forbidden', $error->apiCode);
+                self::assertSame('Feedback access denied', $error->getMessage());
+                self::assertSame($forbidden['errors'], $error->errors);
+            }
+        }
+
+        self::assertSame($original, $attrs);
+        self::assertSame(2, $provider->http->requestCount());
+        foreach ($provider->http->requests() as $request) {
+            $this->assertRequest(
+                $request,
+                'POST',
+                'https://api.getgist.com/ideas/42/issues/7/status',
+                $body,
+                'Bearer oauth-provider-27',
+            );
+        }
+        $workspaceRequest = $this->assertSingleRequest(
+            $workspace,
+            'POST',
+            'https://api.getgist.com/ideas/43/issues/7/status',
+            $body,
+            'Bearer tok',
+        );
+        self::assertSame('Bearer tok', $workspaceRequest->headers['Authorization'] ?? null);
+        $otherRequest = $this->assertSingleRequest(
+            $other,
+            'POST',
+            'https://api.getgist.com/ideas/44/issues/7/status',
+            $body,
+            'Bearer oauth-other-app',
+        );
+        self::assertSame('Bearer oauth-other-app', $otherRequest->headers['Authorization'] ?? null);
+        self::assertSame([], $provider->pauses);
+        self::assertSame([], $workspace->pauses);
+        self::assertSame([], $other->pauses);
+    }
+
+    public function testRES_387_idea_issues_unlink_sends_confirm_in_the_delete_json_body_and_returns_the_whole_updated_list_result(): void
+    {
+        $client = new TestClient();
+        $body = $this->updatedList();
+        $client->http->json(200, $body);
+
+        $result = $client->ideaIssues->unlink(42, 7, confirm: true);
+
+        self::assertSame($body, $result);
+        self::assertSame([$this->providerSummary()], $result['providers']);
+        self::assertSame($this->githubDestination(), $result['github_destination']);
+        self::assertSame($this->jiraDestination(), $result['jira_destination']);
+        self::assertSame('kept', $result['extra']);
+        self::assertNotInstanceOf(Page::class, $result);
+        self::assertArrayNotHasKey('next_page', $result);
+        $request = $this->assertSingleRequest(
+            $client,
+            'DELETE',
+            'https://api.getgist.com/ideas/42/issues/7',
+            '{"confirm":true}',
+        );
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+        self::assertStringNotContainsString('?', $request->url);
+    }
+
+    public function testRES_388_idea_issues_unlink_keeps_confirmation_in_the_delete_body_and_surfaces_server_validation_without_local_inference(): void
+    {
+        $client = new TestClient();
+        $invalid = [
+            'errors' => [['code' => 'invalid_record', 'message' => 'Invalid Feedback parameters']],
+        ];
+        $attrs = ['confirm' => false];
+        $original = $attrs;
+        $client->http->json(422, $invalid);
+        $client->http->json(422, $invalid);
+
+        foreach ([
+            fn () => $client->ideaIssues->unlink(42, 8, $attrs),
+            fn () => $client->ideaIssues->unlink(42, 9),
+        ] as $call) {
+            try {
+                $call();
+                self::fail('Expected UnprocessableEntityError');
+            } catch (UnprocessableEntityError $error) {
+                self::assertSame(422, $error->status);
+                self::assertSame('invalid_record', $error->apiCode);
+                self::assertSame('Invalid Feedback parameters', $error->getMessage());
+                self::assertSame($invalid['errors'], $error->errors);
+            }
+        }
+
+        self::assertSame($original, $attrs);
+        $requests = $client->http->requests();
+        self::assertCount(2, $requests);
+        $this->assertRequest(
+            $requests[0],
+            'DELETE',
+            'https://api.getgist.com/ideas/42/issues/8',
+            '{"confirm":false}',
+            'Bearer tok',
+        );
+        $this->assertRequest(
+            $requests[1],
+            'DELETE',
+            'https://api.getgist.com/ideas/42/issues/9',
+            '{}',
+            'Bearer tok',
+        );
+        foreach ($requests as $request) {
+            self::assertStringNotContainsString('?', $request->url);
+        }
+        self::assertSame([], $client->pauses);
+    }
+
     public function testIdeaIssuesExposesStableResourceWithoutLeakingCredentials(): void
     {
         $client = new TestClient();
@@ -382,34 +687,88 @@ final class IdeaIssuesTest extends TestCase
     public function testIdeaIssuesRejectInvalidIdsAndNonMapAttributesBeforeIo(): void
     {
         $client = new TestClient();
+        $event = [
+            'delivery_id' => '123e4567-e89b-12d3-a456-426614174000',
+            'timestamp' => 1_800_000_000,
+            'external_id' => 'ext-7',
+            'state_type' => 'completed',
+        ];
 
         foreach ([null, '', ' ', '.', '..'] as $invalid) {
-            $message = in_array($invalid, [null, '', ' '], true) ? 'idea_id is required' : 'idea_id is invalid';
-            $this->assertInvalidArgument(fn () => $client->ideaIssues->list($invalid), $message);
+            $required = in_array($invalid, [null, '', ' '], true);
+            $ideaMessage = $required ? 'idea_id is required' : 'idea_id is invalid';
+            $issueMessage = $required ? 'issue_id is required' : 'issue_id is invalid';
+            $this->assertInvalidArgument(fn () => $client->ideaIssues->list($invalid), $ideaMessage);
             $this->assertInvalidArgument(
                 fn () => $client->ideaIssues->search($invalid, provider: 'app-27', query: 'Export'),
-                $message,
+                $ideaMessage,
             );
             $this->assertInvalidArgument(
                 fn () => $client->ideaIssues->create($invalid, identifier: 'ENG-7'),
-                $message,
+                $ideaMessage,
+            );
+            $this->assertInvalidArgument(
+                fn () => $client->ideaIssues->update($invalid, 7, sync: false, confirm: true),
+                $ideaMessage,
+            );
+            $this->assertInvalidArgument(fn () => $client->ideaIssues->refresh($invalid, 7), $ideaMessage);
+            $this->assertInvalidArgument(
+                fn () => $client->ideaIssues->statusEvent($invalid, 7, $event),
+                $ideaMessage,
+            );
+            $this->assertInvalidArgument(
+                fn () => $client->ideaIssues->unlink($invalid, 7, confirm: true),
+                $ideaMessage,
+            );
+            $this->assertInvalidArgument(
+                fn () => $client->ideaIssues->update(42, $invalid, sync: false, confirm: true),
+                $issueMessage,
+            );
+            $this->assertInvalidArgument(fn () => $client->ideaIssues->refresh(42, $invalid), $issueMessage);
+            $this->assertInvalidArgument(
+                fn () => $client->ideaIssues->statusEvent(42, $invalid, $event),
+                $issueMessage,
+            );
+            $this->assertInvalidArgument(
+                fn () => $client->ideaIssues->unlink(42, $invalid, confirm: true),
+                $issueMessage,
             );
         }
+        $this->assertInvalidArgument(
+            fn () => $client->ideaIssues->update('.', '.', sync: false, confirm: true),
+            'idea_id is invalid',
+        );
         $this->assertTypeError(
             fn () => $client->ideaIssues->create(true, identifier: 'ENG-7'),
             'idea_id must be a string or integer',
         );
+        $this->assertTypeError(
+            fn () => $client->ideaIssues->update(42, true, sync: false, confirm: true),
+            'issue_id must be a string or integer',
+        );
         foreach ([
             fn () => $client->ideaIssues->search(42, 'bad'),
             fn () => $client->ideaIssues->create(42, 'bad'),
+            fn () => $client->ideaIssues->update(42, 7, 'bad'),
+            fn () => $client->ideaIssues->statusEvent(42, 7, 'bad'),
+            fn () => $client->ideaIssues->unlink(42, 7, 'bad'),
         ] as $call) {
             $this->assertTypeError($call, 'attributes must be an associative array');
         }
         foreach ([
             fn () => $client->ideaIssues->search(42, ['not', 'a', 'map']),
             fn () => $client->ideaIssues->create(42, ['not', 'a', 'map']),
+            fn () => $client->ideaIssues->update(42, 7, ['not', 'a', 'map']),
+            fn () => $client->ideaIssues->statusEvent(42, 7, ['not', 'a', 'map']),
+            fn () => $client->ideaIssues->unlink(42, 7, ['not', 'a', 'map']),
         ] as $call) {
             $this->assertInvalidArgument($call, 'attributes must be an associative array');
+        }
+        try {
+            $client->ideaIssues->refresh(42, 7, confirm: true);
+            self::fail('Expected Error');
+        } catch (\Error $error) {
+            self::assertStringContainsString('Unknown named parameter', $error->getMessage());
         }
 
         self::assertSame(0, $client->http->requestCount());
@@ -714,6 +1073,403 @@ final class IdeaIssuesTest extends TestCase
         foreach ($expected as $index => [$method, $url, $body]) {
             $this->assertRequest($requests[$index], $method, $url, $body, 'Bearer tok');
         }
+    }
+
+    public function testIdeaIssuesPercentEncodeBothIdsOnceForEveryMutation(): void
+    {
+        $client = new TestClient();
+        $idea = 'proj/42 +@';
+        $issue = '7.8/x';
+        $base = 'https://api.getgist.com/ideas/proj%2F42%20%2B%40/issues/7%2E8%2Fx';
+        $event = [
+            'delivery_id' => '123e4567-e89b-12d3-a456-426614174000',
+            'timestamp' => 1_800_000_000,
+            'external_id' => 'ext-7',
+            'state_type' => 'completed',
+        ];
+        $eventJson = '{"delivery_id":"123e4567-e89b-12d3-a456-426614174000","timestamp":1800000000,'
+            . '"external_id":"ext-7","state_type":"completed"}';
+        $client->http->json(200, ['issues' => []]);
+        $client->http->json(200, ['issues' => []]);
+        $client->http->json(200, ['accepted' => true]);
+        $client->http->json(200, ['issues' => []]);
+
+        self::assertSame(
+            ['issues' => []],
+            $client->ideaIssues->update($idea, $issue, sync: false, confirm: true),
+        );
+        self::assertSame(['issues' => []], $client->ideaIssues->refresh($idea, $issue));
+        self::assertSame(['accepted' => true], $client->ideaIssues->statusEvent($idea, $issue, $event));
+        self::assertSame(['issues' => []], $client->ideaIssues->unlink($idea, $issue, confirm: true));
+
+        self::assertSame(4, $client->http->requestCount());
+        $requests = $client->http->requests();
+        $this->assertRequest($requests[0], 'PATCH', $base, '{"sync":false,"confirm":true}', 'Bearer tok');
+        $this->assertRequest($requests[1], 'POST', $base . '/refresh', null, 'Bearer tok');
+        $this->assertRequest($requests[2], 'POST', $base . '/status', $eventJson, 'Bearer tok');
+        $this->assertRequest($requests[3], 'DELETE', $base, '{"confirm":true}', 'Bearer tok');
+    }
+
+    public function testIdeaIssuesMergeAttributesWithKeywordOverridesWithoutMutatingCallerMaps(): void
+    {
+        $client = new TestClient();
+        $updateAttrs = ['sync' => true, 'confirm' => false];
+        $eventAttrs = [
+            'delivery_id' => 'old-id',
+            'timestamp' => 1,
+            'external_id' => 'ext-7',
+            'state_type' => 'completed',
+        ];
+        $unlinkAttrs = ['confirm' => false];
+        $updateOriginal = $updateAttrs;
+        $eventOriginal = $eventAttrs;
+        $unlinkOriginal = $unlinkAttrs;
+        $client->http->json(200, ['issues' => []]);
+        $client->http->json(200, ['accepted' => true]);
+        $client->http->json(200, ['issues' => []]);
+
+        self::assertSame(
+            ['issues' => []],
+            $client->ideaIssues->update(42, 7, $updateAttrs, sync: false, confirm: true),
+        );
+        self::assertSame(
+            ['accepted' => true],
+            $client->ideaIssues->statusEvent(
+                42,
+                7,
+                $eventAttrs,
+                delivery_id: '123e4567-e89b-12d3-a456-426614174000',
+                timestamp: 1_800_000_000,
+            ),
+        );
+        self::assertSame(['issues' => []], $client->ideaIssues->unlink(42, 8, $unlinkAttrs, confirm: true));
+
+        self::assertSame($updateOriginal, $updateAttrs);
+        self::assertSame($eventOriginal, $eventAttrs);
+        self::assertSame($unlinkOriginal, $unlinkAttrs);
+        self::assertSame(3, $client->http->requestCount());
+        $requests = $client->http->requests();
+        $this->assertRequest(
+            $requests[0],
+            'PATCH',
+            'https://api.getgist.com/ideas/42/issues/7',
+            '{"sync":false,"confirm":true}',
+            'Bearer tok',
+        );
+        $this->assertRequest(
+            $requests[1],
+            'POST',
+            'https://api.getgist.com/ideas/42/issues/7/status',
+            '{"delivery_id":"123e4567-e89b-12d3-a456-426614174000","timestamp":1800000000,'
+            . '"external_id":"ext-7","state_type":"completed"}',
+            'Bearer tok',
+        );
+        $this->assertRequest(
+            $requests[2],
+            'DELETE',
+            'https://api.getgist.com/ideas/42/issues/8',
+            '{"confirm":true}',
+            'Bearer tok',
+        );
+    }
+
+    public function testIdeaIssuesMapReadOnlyPermissionValidationNotFoundConflictAndHttp200ErrorsForSyncOperations(): void
+    {
+        $readonly = new TestClient('sk-gist-read-only');
+        $provider = new TestClient('oauth-provider-27');
+        $oauthWrite = new TestClient('oauth-write-ideas');
+        $retrying = new TestClient(maxRetries: 2);
+        $workspace = new TestClient();
+        $readonlyError = [
+            'errors' => [['code' => 'action_forbidden', 'message' => 'This API key is read only']],
+        ];
+        $forbidden = [
+            'errors' => [['code' => 'action_forbidden', 'message' => 'Feedback access denied']],
+        ];
+        $invalid = [
+            'errors' => [['code' => 'invalid_record', 'message' => 'Invalid Feedback parameters']],
+        ];
+        $conflict = [
+            'errors' => [[
+                'code' => 'not_valid',
+                'field' => 'issue',
+                'value' => null,
+                'message' => 'Check the linked issues and request ID',
+            ]],
+        ];
+        $notFound = [
+            'errors' => [[
+                'code' => 'not_found',
+                'field' => null,
+                'value' => null,
+                'message' => "Couldn't find IdeaIssue",
+            ]],
+        ];
+        $sharedErrors = ['errors' => ['Something went wrong. Please try again later.']];
+        $validEvent = [
+            'delivery_id' => '123e4567-e89b-12d3-a456-426614174000',
+            'timestamp' => 1_800_000_000,
+            'external_id' => 'ext-7',
+            'state_type' => 'completed',
+        ];
+        $validEventJson = '{"delivery_id":"123e4567-e89b-12d3-a456-426614174000","timestamp":1800000000,'
+            . '"external_id":"ext-7","state_type":"completed"}';
+        $invalidUpdateAttrs = ['sync' => 'no', 'confirm' => false];
+        $invalidUpdateOriginal = $invalidUpdateAttrs;
+        $invalidEventAttrs = [
+            'delivery_id' => 'not-a-uuid',
+            'timestamp' => 'now',
+            'external_id' => 'ext-7',
+            'state_type' => 'completed',
+        ];
+        $invalidEventOriginal = $invalidEventAttrs;
+
+        $readonly->http->json(403, $readonlyError);
+        $readonly->http->json(403, $readonlyError);
+        $oauthWrite->http->json(403, $forbidden);
+        $workspace->http->json(422, $invalid);
+        $workspace->http->json(404, $notFound);
+        $workspace->http->json(200, $sharedErrors);
+        $provider->http->json(422, $invalid);
+        $provider->http->json(200, $sharedErrors);
+        $retrying->http->json(409, $conflict);
+
+        try {
+            $readonly->ideaIssues->refresh(42, 7);
+            self::fail('Expected PermissionError');
+        } catch (PermissionError $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('action_forbidden', $error->apiCode);
+            self::assertSame('This API key is read only', $error->getMessage());
+        }
+        try {
+            $readonly->ideaIssues->unlink(42, 7, confirm: true);
+            self::fail('Expected PermissionError');
+        } catch (PermissionError $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('action_forbidden', $error->apiCode);
+            self::assertSame('This API key is read only', $error->getMessage());
+        }
+        try {
+            $oauthWrite->ideaIssues->refresh(43, 7);
+            self::fail('Expected PermissionError');
+        } catch (PermissionError $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('action_forbidden', $error->apiCode);
+            self::assertSame('Feedback access denied', $error->getMessage());
+        }
+        try {
+            $workspace->ideaIssues->update(44, 7, $invalidUpdateAttrs);
+            self::fail('Expected UnprocessableEntityError');
+        } catch (UnprocessableEntityError $error) {
+            self::assertSame(422, $error->status);
+            self::assertSame('invalid_record', $error->apiCode);
+            self::assertSame('Invalid Feedback parameters', $error->getMessage());
+        }
+        self::assertSame($invalidUpdateOriginal, $invalidUpdateAttrs);
+        try {
+            $provider->ideaIssues->statusEvent(45, 7, $invalidEventAttrs);
+            self::fail('Expected UnprocessableEntityError');
+        } catch (UnprocessableEntityError $error) {
+            self::assertSame(422, $error->status);
+            self::assertSame('invalid_record', $error->apiCode);
+            self::assertSame('Invalid Feedback parameters', $error->getMessage());
+        }
+        self::assertSame($invalidEventOriginal, $invalidEventAttrs);
+        try {
+            $retrying->ideaIssues->refresh(46, 7);
+            self::fail('Expected ApiError');
+        } catch (ApiError $error) {
+            self::assertSame(ApiError::class, $error::class);
+            self::assertSame(409, $error->status);
+            self::assertSame('not_valid', $error->apiCode);
+            self::assertSame('Check the linked issues and request ID', $error->getMessage());
+            self::assertSame($conflict['errors'], $error->errors);
+        }
+        try {
+            $workspace->ideaIssues->refresh(47, 7);
+            self::fail('Expected NotFoundError');
+        } catch (NotFoundError $error) {
+            self::assertSame(404, $error->status);
+            self::assertSame('not_found', $error->apiCode);
+            self::assertSame("Couldn't find IdeaIssue", $error->getMessage());
+            self::assertSame($notFound['errors'], $error->errors);
+        }
+        try {
+            $workspace->ideaIssues->update(48, 7, sync: false, confirm: true);
+            self::fail('Expected UnprocessableEntityError');
+        } catch (UnprocessableEntityError $error) {
+            self::assertSame(200, $error->status);
+            self::assertSame('Something went wrong. Please try again later.', $error->getMessage());
+        }
+        try {
+            $provider->ideaIssues->statusEvent(49, 7, $validEvent);
+            self::fail('Expected UnprocessableEntityError');
+        } catch (UnprocessableEntityError $error) {
+            self::assertSame(200, $error->status);
+            self::assertSame('Something went wrong. Please try again later.', $error->getMessage());
+        }
+
+        self::assertSame([], $retrying->pauses);
+        $readonlyRequests = $readonly->http->requests();
+        self::assertCount(2, $readonlyRequests);
+        $this->assertRequest(
+            $readonlyRequests[0],
+            'POST',
+            'https://api.getgist.com/ideas/42/issues/7/refresh',
+            null,
+            'Bearer sk-gist-read-only',
+        );
+        $this->assertRequest(
+            $readonlyRequests[1],
+            'DELETE',
+            'https://api.getgist.com/ideas/42/issues/7',
+            '{"confirm":true}',
+            'Bearer sk-gist-read-only',
+        );
+        $oauthRequests = $oauthWrite->http->requests();
+        self::assertCount(1, $oauthRequests);
+        $this->assertRequest(
+            $oauthRequests[0],
+            'POST',
+            'https://api.getgist.com/ideas/43/issues/7/refresh',
+            null,
+            'Bearer oauth-write-ideas',
+        );
+        $workspaceRequests = $workspace->http->requests();
+        self::assertCount(3, $workspaceRequests);
+        $this->assertRequest(
+            $workspaceRequests[0],
+            'PATCH',
+            'https://api.getgist.com/ideas/44/issues/7',
+            '{"sync":"no","confirm":false}',
+            'Bearer tok',
+        );
+        $this->assertRequest(
+            $workspaceRequests[1],
+            'POST',
+            'https://api.getgist.com/ideas/47/issues/7/refresh',
+            null,
+            'Bearer tok',
+        );
+        $this->assertRequest(
+            $workspaceRequests[2],
+            'PATCH',
+            'https://api.getgist.com/ideas/48/issues/7',
+            '{"sync":false,"confirm":true}',
+            'Bearer tok',
+        );
+        $providerRequests = $provider->http->requests();
+        self::assertCount(2, $providerRequests);
+        $this->assertRequest(
+            $providerRequests[0],
+            'POST',
+            'https://api.getgist.com/ideas/45/issues/7/status',
+            '{"delivery_id":"not-a-uuid","timestamp":"now","external_id":"ext-7","state_type":"completed"}',
+            'Bearer oauth-provider-27',
+        );
+        $this->assertRequest(
+            $providerRequests[1],
+            'POST',
+            'https://api.getgist.com/ideas/49/issues/7/status',
+            $validEventJson,
+            'Bearer oauth-provider-27',
+        );
+        $retryingRequests = $retrying->http->requests();
+        self::assertCount(1, $retryingRequests);
+        $this->assertRequest(
+            $retryingRequests[0],
+            'POST',
+            'https://api.getgist.com/ideas/46/issues/7/refresh',
+            null,
+            'Bearer tok',
+        );
+    }
+
+    public function testIdeaIssuesRetry429SyncWritesWithIdenticalBodiesAndNeverReplayUncertainWrites(): void
+    {
+        $retrying = new TestClient(maxRetries: 2);
+        $provider = new TestClient('oauth-provider-27', maxRetries: 2);
+        $eventAttrs = [
+            'delivery_id' => '123e4567-e89b-12d3-a456-426614174000',
+            'timestamp' => 1_800_000_000,
+            'external_id' => 'ext-7',
+            'state_type' => 'completed',
+        ];
+        $eventOriginal = $eventAttrs;
+        $eventJson = '{"delivery_id":"123e4567-e89b-12d3-a456-426614174000","timestamp":1800000000,'
+            . '"external_id":"ext-7","state_type":"completed"}';
+        $event9Json = '{"delivery_id":"123e4567-e89b-12d3-a456-426614174000","timestamp":1800000000,'
+            . '"external_id":"ext-9","state_type":"completed"}';
+        $rateLimit = ['message' => 'Too many requests'];
+        $unavailable = ['status' => 'error', 'errors' => 'Unavailable'];
+        $updated = $this->updatedList();
+        $refreshCause = new RuntimeException('refresh read timed out');
+        $unlinkCause = new RuntimeException('unlink read timed out');
+
+        $retrying->http->json(429, $rateLimit);
+        $retrying->http->json(200, $updated);
+        $retrying->http->json(429, $rateLimit);
+        $retrying->http->json(200, $updated);
+        $retrying->http->json(429, $rateLimit);
+        $retrying->http->json(200, $updated);
+        $retrying->http->json(503, $unavailable);
+        $retrying->http->fail(TransportFailure::readTimeout($refreshCause));
+        $retrying->http->fail(TransportFailure::readTimeout($unlinkCause));
+        $provider->http->json(429, $rateLimit);
+        $provider->http->json(200, ['accepted' => true]);
+        $provider->http->json(503, $unavailable);
+
+        self::assertSame($updated, $retrying->ideaIssues->update(42, 7, sync: false, confirm: true));
+        self::assertSame($updated, $retrying->ideaIssues->refresh(42, 7));
+        self::assertSame(['accepted' => true], $provider->ideaIssues->statusEvent(42, 7, $eventAttrs));
+        self::assertSame($updated, $retrying->ideaIssues->unlink(42, 8, confirm: true));
+        try {
+            $retrying->ideaIssues->update(42, 9, sync: true, confirm: true);
+            self::fail('Expected ServerError');
+        } catch (ServerError $error) {
+            self::assertSame(503, $error->status);
+            self::assertSame('Unavailable', $error->getMessage());
+        }
+        try {
+            $retrying->ideaIssues->refresh(42, 9);
+            self::fail('Expected ConnectionError');
+        } catch (ConnectionError $error) {
+            self::assertSame($refreshCause, $error->cause);
+        }
+        try {
+            $provider->ideaIssues->statusEvent(42, 9, array_merge($eventAttrs, ['external_id' => 'ext-9']));
+            self::fail('Expected ServerError');
+        } catch (ServerError $error) {
+            self::assertSame(503, $error->status);
+            self::assertSame('Unavailable', $error->getMessage());
+        }
+        try {
+            $retrying->ideaIssues->unlink(42, 10, confirm: true);
+            self::fail('Expected ConnectionError');
+        } catch (ConnectionError $error) {
+            self::assertSame($unlinkCause, $error->cause);
+        }
+
+        self::assertSame($eventOriginal, $eventAttrs);
+        self::assertSame([1.0, 1.0, 1.0], $retrying->pauses);
+        self::assertSame([1.0], $provider->pauses);
+        $requests = $retrying->http->requests();
+        self::assertCount(9, $requests);
+        $this->assertRequest($requests[0], 'PATCH', 'https://api.getgist.com/ideas/42/issues/7', '{"sync":false,"confirm":true}', 'Bearer tok');
+        $this->assertRequest($requests[1], 'PATCH', 'https://api.getgist.com/ideas/42/issues/7', '{"sync":false,"confirm":true}', 'Bearer tok');
+        $this->assertRequest($requests[2], 'POST', 'https://api.getgist.com/ideas/42/issues/7/refresh', null, 'Bearer tok');
+        $this->assertRequest($requests[3], 'POST', 'https://api.getgist.com/ideas/42/issues/7/refresh', null, 'Bearer tok');
+        $this->assertRequest($requests[4], 'DELETE', 'https://api.getgist.com/ideas/42/issues/8', '{"confirm":true}', 'Bearer tok');
+        $this->assertRequest($requests[5], 'DELETE', 'https://api.getgist.com/ideas/42/issues/8', '{"confirm":true}', 'Bearer tok');
+        $this->assertRequest($requests[6], 'PATCH', 'https://api.getgist.com/ideas/42/issues/9', '{"sync":true,"confirm":true}', 'Bearer tok');
+        $this->assertRequest($requests[7], 'POST', 'https://api.getgist.com/ideas/42/issues/9/refresh', null, 'Bearer tok');
+        $this->assertRequest($requests[8], 'DELETE', 'https://api.getgist.com/ideas/42/issues/10', '{"confirm":true}', 'Bearer tok');
+        $providerRequests = $provider->http->requests();
+        self::assertCount(3, $providerRequests);
+        $this->assertRequest($providerRequests[0], 'POST', 'https://api.getgist.com/ideas/42/issues/7/status', $eventJson, 'Bearer oauth-provider-27');
+        $this->assertRequest($providerRequests[1], 'POST', 'https://api.getgist.com/ideas/42/issues/7/status', $eventJson, 'Bearer oauth-provider-27');
+        $this->assertRequest($providerRequests[2], 'POST', 'https://api.getgist.com/ideas/42/issues/9/status', $event9Json, 'Bearer oauth-provider-27');
     }
 
     /**
