@@ -46,6 +46,7 @@ class Client
         'ticketStates' => 'Gist\\Api\\Resources\\TicketStates',
         'tickets' => 'Gist\\Api\\Resources\\Tickets',
         'ideas' => 'Gist\\Api\\Resources\\Ideas',
+        'ideaIssues' => 'Gist\\Api\\Resources\\IdeaIssues',
         'assets' => 'Gist\\Api\\Resources\\Assets',
         'newsCenters' => 'Gist\\Api\\Resources\\NewsCenters',
         'newsItems' => 'Gist\\Api\\Resources\\NewsItems',

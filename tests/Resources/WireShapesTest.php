@@ -462,6 +462,42 @@ final class WireShapesTest extends TestCase
         }
     }
 
+    public function testIdeaIssueWritesReturnWholeBodiesAndEncodeEmptyBodiesAndFieldsMap(): void
+    {
+        $client = new TestClient();
+        $updated = ['issues' => [['id' => 7, 'provider' => 'linear']], 'providers' => [], 'extra' => 'kept'];
+        $client->http->json(200, $updated);
+        $client->http->json(200, ['issues' => []]);
+        $attrs = [
+            'provider' => 'jira',
+            'title' => 'Export reports',
+            'request_id' => 'jira-1',
+            'confirm' => true,
+            'jira_revision' => 'jira-r1',
+            'fields' => [],
+        ];
+        $original = $attrs;
+
+        self::assertSame($updated, $client->ideaIssues->create(42, $attrs));
+        self::assertSame(['issues' => []], $client->ideaIssues->search(42));
+        self::assertSame($original, $attrs);
+        self::assertSame(2, $client->http->requestCount());
+        $requests = $client->http->requests();
+        self::assertSame('POST', $requests[0]->method);
+        self::assertSame('https://api.getgist.com/ideas/42/issues', $requests[0]->url);
+        self::assertSame(
+            '{"provider":"jira","title":"Export reports","request_id":"jira-1","confirm":true,'
+            . '"jira_revision":"jira-r1","fields":{}}',
+            $requests[0]->body,
+        );
+        self::assertSame('POST', $requests[1]->method);
+        self::assertSame('https://api.getgist.com/ideas/42/issues/search', $requests[1]->url);
+        self::assertSame('{}', $requests[1]->body);
+        foreach ($requests as $request) {
+            self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+        }
+    }
+
     public function testTicketWritesEncodeEmptyMapsAndKeepCallerInput(): void
     {
         $operations = [

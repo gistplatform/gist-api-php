@@ -97,10 +97,12 @@ OAuth access tokens work only on the resources an app's scopes cover; elsewhere 
 | `ideas` (`list`, `find`) | Yes, with the `read_ideas` scope |
 | `ideas->create`, `ideas->update` | Yes, with the `write_ideas` scope |
 | `ideas->statusPreview`, `ideas->changeStatus` | Yes, with the `publish_feedback` scope; also requires portal availability with posts ready |
+| `ideaIssues` (`list`, `search`) | Yes, with the `read_ideas` scope; read-only keys may list and search |
+| `ideaIssues->create` | Yes, with the `write_ideas` scope |
 | `client->tokenInfo()` | Yes, with any valid token |
 | Everything else: `events->track`, subscription types, segments, forms, campaigns, companies, company properties, contact notes, company notes, pipelines, stages, deals, articles, collections, help center contents, article redirects, assets, news centers, news items, ecommerce | No: API key only |
 
-Read-only API keys can call GET requests and the allowlisted search POSTs (`conversations->search` and `tickets->search`), subject to endpoint access and workspace checks; other writes raise `Gist\Api\PermissionError` (`403`). The API rate limit is 100 requests per 10 seconds per workspace. Requests over the limit return `429` (`Gist\Api\RateLimitError`); the client retries them as described under [Retries](#retries). Tokens are normalized once (`Bearer ` prefix trimmed, surrounding whitespace removed) and sent in a single `Authorization` header; the client keeps credentials out of URLs and debug output.
+Read-only API keys can call GET requests and the allowlisted search POSTs (`conversations->search`, `tickets->search` and `ideaIssues->search`), subject to endpoint access and workspace checks; other writes raise `Gist\Api\PermissionError` (`403`). The API rate limit is 100 requests per 10 seconds per workspace. Requests over the limit return `429` (`Gist\Api\RateLimitError`); the client retries them as described under [Retries](#retries). Tokens are normalized once (`Bearer ` prefix trimmed, surrounding whitespace removed) and sent in a single `Authorization` header; the client keeps credentials out of URLs and debug output.
 
 On PHP 8.2+, the SDK marks credential parameters as sensitive in exception traces. On PHP 8.1, set `zend.exception_ignore_args=On` in php.ini to keep arguments out of traces. Avoid logging request headers or passing tokens to application helpers that record their arguments.
 
@@ -781,6 +783,94 @@ if (strtolower(trim((string) fgets(STDIN))) === 'y') {
 
 `ideas->list` and `ideas->find` require OAuth scope `read_ideas` or a workspace API key (read-only keys may read). `ideas->create` and `ideas->update` require `write_ideas` or a full workspace API key; `ideas->statusPreview` and `ideas->changeStatus` require `publish_feedback` or a full workspace API key plus portal availability with posts ready. `ideas->list` returns a `Gist\Api\Page` with `pages`; `q` and `status` filters are retained across `nextPage()` and `autoPagingIter()`, and a blank page (an empty `ideas` array with `{}` pages) ends iteration. `ideas->find` validates the idea ID locally and unwraps the `idea` envelope; idea IDs are separate from linked post IDs. `ideas->create` and `ideas->update` send flat JSON attributes (`title` and/or `description`) unchanged; explicit `description: null` clears it, omission preserves it, and writes are never retried after an uncertain delivery, read timeout, reset or 5xx. `ideas->statusPreview` returns the unwrapped `preview` object with `review`, makes one request and writes nothing; an explicit `update_both: false` is preserved and no `version` or post ID is injected. `ideas->changeStatus` repeats `status` and optional `update_both` with the caller-supplied `review` and unwraps the updated `idea`; a stale review returns a `409` `Gist\Api\ApiError` (`not_valid`, field `post`) without refreshing the preview or resubmitting. Missing, hidden, foreign or unavailable ideas return `404` (`Gist\Api\NotFoundError`); read-only keys get `403` on writes and status changes.
 
+## Idea issues
+
+```php
+<?php
+
+// List every linked issue for idea 42 and the complete response body (no page wrapper)
+$issues = $client->ideaIssues->list(42);
+foreach ($issues['issues'] as $issue) {
+    echo $issue['provider'], ' ', $issue['identifier'], "\n";
+}
+$providers = $issues['providers'] ?? [];
+$githubDestination = $issues['github_destination'] ?? null;
+
+// Search one enabled external provider; read-only API keys are allowed
+$matches = $client->ideaIssues->search(42, provider: 'app-27', query: 'Export report');
+
+// Link an existing Linear issue (provider defaults to linear)
+$linearLinked = $client->ideaIssues->create(42, identifier: 'ENG-7');
+
+// Alternative: create a Linear issue. Pass confirm: true and request_id only
+// with the caller's explicit approval; the SDK never generates or infers either.
+$linearCreated = $client->ideaIssues->create(
+    42,
+    title: 'Export reports',
+    request_id: 'create-1', // caller-owned idempotency key
+    confirm: true, // caller explicitly approved creating a new issue
+    destination: 'linear-destination-v1', // current Linear destination digest
+    projects_developer_app_id: 9,
+);
+
+// Alternative: link a GitHub issue, then create one from the returned destination
+$githubLinked = $client->ideaIssues->create(
+    42,
+    provider: 'github',
+    identifier: '#8',
+    github_revision: 'gh-r1',
+);
+if ($githubDestination !== null) {
+    $githubCreated = $client->ideaIssues->create(
+        42,
+        provider: 'github',
+        title: 'Export reports',
+        request_id: 'gh-1',
+        confirm: true,
+        repository: $githubDestination['repository'],
+        repository_id: $githubDestination['repository_id'],
+        visibility: $githubDestination['visibility'],
+    );
+}
+
+// Alternative: link or create a Jira issue; confirm and revision are required
+$jiraLinked = $client->ideaIssues->create(
+    42,
+    provider: 'jira',
+    identifier: 'ENG-7',
+    jira_revision: 'jira-r1',
+    confirm: true,
+);
+$jiraCreated = $client->ideaIssues->create(
+    42,
+    provider: 'jira',
+    title: 'Export reports',
+    request_id: 'jira-1',
+    confirm: true,
+    jira_revision: 'jira-r1',
+    fields: ['priority' => '3', 'customfield_1' => 2.5],
+);
+
+// Alternative: link or create an issue on an external app-N provider
+$externalLinked = $client->ideaIssues->create(
+    42,
+    provider: 'app-27',
+    provider_revision: 'r1',
+    identifier: 'stable-id',
+    confirm: true,
+);
+$externalCreated = $client->ideaIssues->create(
+    42,
+    provider: 'app-27',
+    provider_revision: 'r1',
+    title: 'Export reports',
+    request_id: 'app-1',
+    confirm: true,
+);
+```
+
+`ideaIssues->list` and `ideaIssues->search` require OAuth scope `read_ideas` or a workspace API key; read-only keys may list and search. `ideaIssues->create` requires `write_ideas` or a full workspace API key, and read-only keys get `403`. All three validate the idea ID locally, send no query parameters, and return the complete JSON object unchanged after checking the `issues` marker, preserving `providers`, `github_destination`, `jira_destination` and unknown top-level keys. `ideaIssues->list` returns a plain associative array, not a `Gist\Api\Page`, with no paging or `nextPage()`. `ideaIssues->search` sends the exact JSON attributes (`provider` as an external `app-N` and `query`) in one POST with no paging or link following. `ideaIssues->create` links an existing issue or creates a new one in one POST and returns the updated list result; the SDK sends attributes unchanged without new business validation, never generates `request_id`, never infers `confirm`, and never retries after an uncertain delivery (read timeout, reset or 5xx). Callers must pass explicit confirmation for Jira and external links and every creation, caller-owned `request_id` values, current revisions, destination selectors, GitHub destination fields and Jira scalar `fields`. A stale revision, changed destination or connection, or reused `request_id` with a different payload raises plain `Gist\Api\ApiError` with status `409` (`not_valid`, field `issue`) without replaying the request. Missing or hidden ideas and providers return `404` (`Gist\Api\NotFoundError`); validation failures return `422` (`Gist\Api\UnprocessableEntityError`); provider failures return `503` (`Gist\Api\ServerError`); Jira creation also requires a destination with `create_enabled`.
+
 ## Assets
 
 ```php
@@ -1059,7 +1149,7 @@ composer archive --format=zip --dir=/tmp
 ```
 
 - `vendor/bin/phpunit --log-junit build/junit.xml` runs the offline PHPUnit tests and writes the JUnit report to `build/junit.xml`. Automated tests never call the live API.
-- `php scripts/parity.php` checks callable PHP operations and executed PHPUnit cases against the coverage manifest (`scripts/parity/manifest.json`). It reads `build/junit.xml` by default; pass `--junit=PATH` to use another report. When given the path to the shared SDK contract, it also verifies the manifest against the contract; without it, CI verifies the manifest and executed PHPUnit report alone. The manifest covers 162 operations and 506 named cases.
+- `php scripts/parity.php` checks callable PHP operations and executed PHPUnit cases against the coverage manifest (`scripts/parity/manifest.json`). It reads `build/junit.xml` by default; pass `--junit=PATH` to use another report. When given the path to the shared SDK contract, it also verifies the manifest against the contract; without it, CI verifies the manifest and executed PHPUnit report alone. The manifest covers 165 operations and 512 named cases.
 - `composer archive --format=zip --dir=/tmp` builds the distribution archive. Inspect it before release: it should contain only `composer.json`, `LICENSE`, `README.md`, `CHANGELOG.md` and `src/*.php` (development files, tests, scripts and dotfiles are export-ignored). Install the archive in a clean Composer consumer project with `ext-curl` and no development dependencies to verify autoloading, package identity, MIT license and version.
 - CI runs Composer validation, PHPUnit with the JUnit report, PHPStan at maximum level, the parity check and an archive contents check on PHP 8.1 and the latest stable PHP.
 
