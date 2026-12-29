@@ -408,6 +408,366 @@ final class InsightsTest extends TestCase
         self::assertSame(1, $client->http->requestCount());
     }
 
+    public function testRES_397_insights_extract_submits_confirmed_ordered_transcript_and_unwraps_the_queued_extraction_without_polling(): void
+    {
+        $client = new TestClient();
+        $url = 'https://api.getgist.com/insights/extractions';
+        $attrs = [
+            'request_id' => 'interview-42',
+            'confirm' => true,
+            'messages' => [
+                ['from' => 'teammate', 'text' => 'We export every Friday.'],
+                ['from' => 'customer', 'text' => 'Need a calendar for me@example.org'],
+                ['from' => 'assistant', 'text' => 'I can share a sample.'],
+            ],
+        ];
+        $original = $attrs;
+        $queued = ['status' => 'queued'];
+        $client->http->json(200, ['extraction' => $queued]);
+
+        $result = $client->insights->extract($attrs);
+
+        self::assertSame($queued, $result);
+        self::assertSame($original, $attrs);
+        $body = '{"request_id":"interview-42","confirm":true,"messages":['
+            . '{"from":"teammate","text":"We export every Friday."},'
+            . '{"from":"customer","text":"Need a calendar for me@example.org"},'
+            . '{"from":"assistant","text":"I can share a sample."}]}';
+        $request = $this->assertSingleRequest($client, 'POST', $url, $body);
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+        self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+        self::assertStringNotContainsString('?', $request->url);
+        self::assertSame(1, $client->http->requestCount());
+        $payload = json_decode((string) $request->body, true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame([0, 1, 2], array_keys($payload['messages']));
+        self::assertSame(
+            [
+                ['from' => 'teammate', 'text' => 'We export every Friday.'],
+                ['from' => 'customer', 'text' => 'Need a calendar for me@example.org'],
+                ['from' => 'assistant', 'text' => 'I can share a sample.'],
+            ],
+            $payload['messages'],
+        );
+    }
+
+    public function testRES_398_insights_extract_keeps_confirmation_and_request_id_explicit_and_surfaces_errors_and_retries_without_leaks(): void
+    {
+        $url = 'https://api.getgist.com/insights/extractions';
+        $client = new TestClient();
+        $retrying = new TestClient(maxRetries: 2);
+        $readonly = new TestClient('sk-gist-read-only');
+        $marker = 'Need a calendar for me@example.org';
+        $messages = [
+            ['from' => 'teammate', 'text' => 'We export every Friday.'],
+            ['from' => 'customer', 'text' => $marker],
+        ];
+        $originalMessages = $messages;
+        $missingConfirm = ['request_id' => 'interview-43', 'messages' => $messages];
+        $falseConfirm = ['request_id' => 'interview-44', 'confirm' => false, 'messages' => $messages];
+        $noRequestId = ['confirm' => true, 'messages' => $messages];
+        $validAttrs = ['request_id' => 'interview-45', 'confirm' => true, 'messages' => $messages];
+        $conflictAttrs = [
+            'request_id' => 'interview-45',
+            'confirm' => true,
+            'messages' => [['from' => 'customer', 'text' => 'Other transcript']],
+        ];
+        $retryAttrs = ['request_id' => 'retry-1', 'confirm' => true, 'messages' => $messages];
+        $failedAttrs = ['request_id' => 'fail-1', 'confirm' => true, 'messages' => $messages];
+        $timeoutAttrs = ['request_id' => 'timeout-1', 'confirm' => true, 'messages' => $messages];
+        $invalid = ['errors' => [['code' => 'invalid_record', 'message' => 'Invalid Feedback parameters']]];
+        $readonlyError = ['errors' => [['code' => 'action_forbidden', 'message' => 'This API key is read only']]];
+        $conflict = [
+            'errors' => [[
+                'code' => 'not_unique',
+                'field' => 'request_id',
+                'value' => null,
+                'message' => 'Request already used',
+            ]],
+        ];
+        $unavailable = ['status' => 'error', 'errors' => 'Unavailable'];
+        $completed = ['status' => 'completed', 'candidates' => [['quote' => 'Need a calendar']]];
+        $rateLimit = ['message' => 'Too many requests'];
+        $cause = new RuntimeException('read timed out');
+        foreach ([$missingConfirm, $falseConfirm, $noRequestId] as $payload) {
+            $client->http->json(422, $invalid);
+        }
+        $readonly->http->json(403, $readonlyError);
+        $retrying->http->json(409, $conflict);
+        $retrying->http->json(429, $rateLimit);
+        $retrying->http->json(200, ['extraction' => $completed]);
+        $retrying->http->json(503, $unavailable);
+        $retrying->http->fail(TransportFailure::readTimeout($cause));
+
+        foreach ([$missingConfirm, $falseConfirm, $noRequestId] as $payload) {
+            try {
+                $client->insights->extract($payload);
+                self::fail('Expected UnprocessableEntityError');
+            } catch (UnprocessableEntityError $error) {
+                self::assertSame(422, $error->status);
+                self::assertSame('invalid_record', $error->apiCode);
+                self::assertSame('Invalid Feedback parameters', $error->getMessage());
+                self::assertStringNotContainsString($marker, $error->getMessage());
+                self::assertStringNotContainsString($marker, (string) $error);
+            }
+        }
+        try {
+            $readonly->insights->extract($validAttrs);
+            self::fail('Expected PermissionError');
+        } catch (PermissionError $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('action_forbidden', $error->apiCode);
+            self::assertSame('This API key is read only', $error->getMessage());
+            self::assertStringNotContainsString($marker, $error->getMessage());
+            self::assertStringNotContainsString($marker, (string) $error);
+            self::assertStringNotContainsString('sk-gist-read-only', (string) $error);
+        }
+        try {
+            $retrying->insights->extract($conflictAttrs);
+            self::fail('Expected ApiError');
+        } catch (ApiError $error) {
+            self::assertSame(ApiError::class, $error::class);
+            self::assertSame(409, $error->status);
+            self::assertSame('not_unique', $error->apiCode);
+            self::assertSame($conflict['errors'], $error->errors);
+            self::assertSame('Request already used', $error->getMessage());
+            self::assertStringNotContainsString($marker, $error->getMessage());
+            self::assertStringNotContainsString($marker, (string) $error);
+        }
+        self::assertSame($completed, $retrying->insights->extract($retryAttrs));
+        try {
+            $retrying->insights->extract($failedAttrs);
+            self::fail('Expected ServerError');
+        } catch (ServerError $error) {
+            self::assertSame(503, $error->status);
+            self::assertSame('Unavailable', $error->getMessage());
+            self::assertStringNotContainsString($marker, $error->getMessage());
+            self::assertStringNotContainsString($marker, (string) $error);
+        }
+        try {
+            $retrying->insights->extract($timeoutAttrs);
+            self::fail('Expected ConnectionError');
+        } catch (ConnectionError $error) {
+            self::assertSame($cause, $error->cause);
+            self::assertStringNotContainsString($marker, $error->getMessage());
+            self::assertStringNotContainsString($marker, (string) $error);
+        }
+
+        self::assertSame($originalMessages, $messages);
+        foreach ([$client, $retrying, $readonly] as $instance) {
+            foreach ([(string) $instance, print_r($instance, true)] as $text) {
+                self::assertStringNotContainsString('tok', $text);
+                self::assertStringNotContainsString('sk-gist-read-only', $text);
+            }
+            foreach ([
+                (string) $instance->insights,
+                var_export($instance->insights, true),
+                print_r($instance->insights, true),
+            ] as $text) {
+                self::assertStringNotContainsString('tok', $text);
+                self::assertStringNotContainsString('sk-gist-read-only', $text);
+            }
+        }
+
+        $failure = 'Need a calendar for me@example.org';
+        $prefix = '{"request_id":"';
+        $suffix = '","confirm":true,"messages":[{"from":"teammate","text":"We export every Friday."},'
+            . '{"from":"customer","text":"' . $failure . '"}]}';
+        $expectedClient = [
+            ['POST', $url, '{"request_id":"interview-43","messages":[{"from":"teammate","text":"We export every Friday."},'
+                . '{"from":"customer","text":"' . $failure . '"}]}'],
+            ['POST', $url, '{"request_id":"interview-44","confirm":false,"messages":[{"from":"teammate",'
+                . '"text":"We export every Friday."},{"from":"customer","text":"' . $failure . '"}]}'],
+            ['POST', $url, '{"confirm":true,"messages":[{"from":"teammate","text":"We export every Friday."},'
+                . '{"from":"customer","text":"' . $failure . '"}]}'],
+        ];
+        $requests = $client->http->requests();
+        self::assertCount(3, $requests);
+        foreach ($expectedClient as $index => [$method, $urlExpected, $body]) {
+            $this->assertRequest($requests[$index], $method, $urlExpected, $body);
+        }
+        $this->assertSingleRequest(
+            $readonly,
+            'POST',
+            $url,
+            $prefix . 'interview-45' . $suffix,
+            'Bearer sk-gist-read-only',
+        );
+        $retryingRequests = $retrying->http->requests();
+        self::assertCount(5, $retryingRequests);
+        $retryBody = $prefix . 'retry-1' . $suffix;
+        $failBody = $prefix . 'fail-1' . $suffix;
+        $timeoutBody = $prefix . 'timeout-1' . $suffix;
+        $this->assertRequest(
+            $retryingRequests[0],
+            'POST',
+            $url,
+            '{"request_id":"interview-45","confirm":true,"messages":[{"from":"customer","text":"Other transcript"}]}',
+        );
+        $this->assertRequest($retryingRequests[1], 'POST', $url, $retryBody);
+        $this->assertRequest($retryingRequests[2], 'POST', $url, $retryBody);
+        $this->assertRequest($retryingRequests[3], 'POST', $url, $failBody);
+        $this->assertRequest($retryingRequests[4], 'POST', $url, $timeoutBody);
+        self::assertSame([1.0], $retrying->pauses);
+        self::assertSame([], $client->pauses);
+        self::assertSame([], $readonly->pauses);
+        foreach (array_merge($requests, $retryingRequests, $readonly->http->requests()) as $request) {
+            self::assertSame('POST', $request->method);
+            self::assertStringNotContainsString('?', $request->url);
+        }
+    }
+
+    public function testRES_399_insights_extraction_fetches_by_opaque_request_id_in_any_state_and_unwraps_the_extraction_envelope(): void
+    {
+        $client = new TestClient();
+        $base = 'https://api.getgist.com/insights/extractions';
+        $opaqueUrl = $base . '/interview%2F42%20%2B%40%2Ev1';
+        $completedUrl = $base . '/interview-42';
+        $failedUrl = $base . '/failed-42';
+        $running = ['status' => 'running', 'candidates' => []];
+        $completed = [
+            'status' => 'completed',
+            'candidates' => [['quote' => 'Need a calendar', 'from' => 'customer']],
+        ];
+        $failed = ['status' => 'failed', 'error' => 'outcome_unknown'];
+        $client->http->json(200, ['extraction' => $running]);
+        $client->http->json(200, ['extraction' => $completed]);
+        $client->http->json(200, ['extraction' => $failed]);
+
+        self::assertSame($running, $client->insights->extraction('interview/42 +@.v1'));
+        self::assertSame($completed, $client->insights->extraction('interview-42'));
+        self::assertSame($failed, $client->insights->extraction('failed-42'));
+
+        $requests = $client->http->requests();
+        self::assertCount(3, $requests);
+        foreach ([$opaqueUrl, $completedUrl, $failedUrl] as $index => $url) {
+            $request = $this->assertRequest($requests[$index], 'GET', $url, null);
+            self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+            self::assertStringNotContainsString('?', $request->url);
+        }
+    }
+
+    public function testRES_400_insights_extraction_scopes_results_to_the_same_full_key_and_surfaces_permission_missing_validation_and_retry_rules(): void
+    {
+        $base = 'https://api.getgist.com/insights/extractions';
+        $client = new TestClient();
+        $retrying = new TestClient(maxRetries: 2);
+        $readonly = new TestClient('sk-gist-read-only');
+        $other = new TestClient('other-full-key');
+        $oauth = new TestClient('oauth-no-extraction');
+        $completed = [
+            'status' => 'completed',
+            'candidates' => [['quote' => 'Need a calendar']],
+        ];
+        $queued = ['status' => 'queued'];
+        $sharedUrl = $base . '/shared-42';
+        $invalidUrl = $base . '/bad%2Eid';
+        $oauthUrl = $base . '/oauth-42';
+        $retryUrl = $base . '/retry-42';
+        $forbidden = ['errors' => [['code' => 'action_forbidden', 'message' => 'Feedback access denied']]];
+        $missing = [
+            'errors' => [[
+                'code' => 'not_found',
+                'field' => null,
+                'value' => null,
+                'message' => "Couldn't find InsightExtraction",
+            ]],
+        ];
+        $invalid = ['errors' => [['code' => 'invalid_record', 'message' => 'Invalid Feedback parameters']]];
+        $unavailable = ['status' => 'error', 'errors' => 'Unavailable'];
+        $authentication = [
+            'errors' => [['code' => 'authentication_failed', 'message' => 'Invalid access token']],
+        ];
+        $client->http->json(200, ['extraction' => $completed]);
+        $client->http->json(422, $invalid);
+        $readonly->http->json(403, $forbidden);
+        $other->http->json(404, $missing);
+        $oauth->http->json(401, $authentication);
+        $retrying->http->json(503, $unavailable);
+        $retrying->http->json(200, ['extraction' => $queued]);
+
+        self::assertSame($completed, $client->insights->extraction('shared-42'));
+        try {
+            $readonly->insights->extraction('shared-42');
+            self::fail('Expected PermissionError');
+        } catch (PermissionError $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('action_forbidden', $error->apiCode);
+            self::assertSame('Feedback access denied', $error->getMessage());
+            self::assertStringNotContainsString('sk-gist-read-only', (string) $error);
+        }
+        try {
+            $other->insights->extraction('shared-42');
+            self::fail('Expected NotFoundError');
+        } catch (NotFoundError $error) {
+            self::assertSame(404, $error->status);
+            self::assertSame('not_found', $error->apiCode);
+            self::assertSame("Couldn't find InsightExtraction", $error->getMessage());
+            self::assertStringNotContainsString('other-full-key', (string) $error);
+        }
+        try {
+            $client->insights->extraction('bad.id');
+            self::fail('Expected UnprocessableEntityError');
+        } catch (UnprocessableEntityError $error) {
+            self::assertSame(422, $error->status);
+            self::assertSame('invalid_record', $error->apiCode);
+            self::assertSame('Invalid Feedback parameters', $error->getMessage());
+        }
+        try {
+            $oauth->insights->extraction('oauth-42');
+            self::fail('Expected AuthenticationError');
+        } catch (AuthenticationError $error) {
+            self::assertSame(401, $error->status);
+            self::assertSame('authentication_failed', $error->apiCode);
+            self::assertSame('Invalid access token', $error->getMessage());
+            self::assertStringNotContainsString('oauth-no-extraction', (string) $error);
+        }
+        self::assertSame($queued, $retrying->insights->extraction('retry-42'));
+
+        foreach ([$client, $retrying, $readonly, $other, $oauth] as $instance) {
+            foreach ([(string) $instance, print_r($instance, true)] as $text) {
+                foreach (['tok', 'sk-gist-read-only', 'other-full-key', 'oauth-no-extraction'] as $credential) {
+                    self::assertStringNotContainsString($credential, $text);
+                }
+            }
+            foreach ([
+                (string) $instance->insights,
+                var_export($instance->insights, true),
+                print_r($instance->insights, true),
+            ] as $text) {
+                foreach (['tok', 'sk-gist-read-only', 'other-full-key', 'oauth-no-extraction'] as $credential) {
+                    self::assertStringNotContainsString($credential, $text);
+                }
+            }
+        }
+
+        $requests = $client->http->requests();
+        self::assertCount(2, $requests);
+        $this->assertRequest($requests[0], 'GET', $sharedUrl, null, 'Bearer tok');
+        $this->assertRequest($requests[1], 'GET', $invalidUrl, null, 'Bearer tok');
+        $this->assertSingleRequest($readonly, 'GET', $sharedUrl, null, 'Bearer sk-gist-read-only');
+        $this->assertSingleRequest($other, 'GET', $sharedUrl, null, 'Bearer other-full-key');
+        $this->assertSingleRequest($oauth, 'GET', $oauthUrl, null, 'Bearer oauth-no-extraction');
+        $retryingRequests = $retrying->http->requests();
+        self::assertCount(2, $retryingRequests);
+        $this->assertRequest($retryingRequests[0], 'GET', $retryUrl, null, 'Bearer tok');
+        $this->assertRequest($retryingRequests[1], 'GET', $retryUrl, null, 'Bearer tok');
+        self::assertSame([0.5], $retrying->pauses);
+        self::assertSame([], $client->pauses);
+        self::assertSame([], $readonly->pauses);
+        self::assertSame([], $other->pauses);
+        self::assertSame([], $oauth->pauses);
+        foreach (array_merge(
+            $requests,
+            $retryingRequests,
+            $readonly->http->requests(),
+            $other->http->requests(),
+            $oauth->http->requests()
+        ) as $request) {
+            self::assertSame('GET', $request->method);
+            self::assertStringNotContainsString('?', $request->url);
+        }
+    }
+
     public function testInsightsExposesStableResourceWithoutLeakingCredentials(): void
     {
         $client = new TestClient();
@@ -426,10 +786,17 @@ final class InsightsTest extends TestCase
 
         foreach ([null, '', ' ', '.', '..'] as $invalid) {
             $message = in_array($invalid, [null, '', ' '], true) ? 'id is required' : 'id is invalid';
+            $requestIdMessage = in_array($invalid, [null, '', ' '], true)
+                ? 'request_id is required'
+                : 'request_id is invalid';
             $this->assertInvalidArgument(fn () => $client->insights->find($invalid), $message);
             $this->assertInvalidArgument(
                 fn () => $client->insights->update($invalid, ['kind' => 'asked']),
                 $message,
+            );
+            $this->assertInvalidArgument(
+                fn () => $client->insights->extraction($invalid),
+                $requestIdMessage,
             );
         }
         $this->assertTypeError(
@@ -440,8 +807,16 @@ final class InsightsTest extends TestCase
             fn () => $client->insights->update(42, 'bad'),
             'attributes must be an associative array',
         );
+        $this->assertTypeError(
+            fn () => $client->insights->extract('bad'),
+            'attributes must be an associative array',
+        );
         $this->assertInvalidArgument(
             fn () => $client->insights->update(42, ['not', 'a', 'map']),
+            'attributes must be an associative array',
+        );
+        $this->assertInvalidArgument(
+            fn () => $client->insights->extract(['not', 'a', 'map']),
             'attributes must be an associative array',
         );
         $this->assertInvalidArgument(
@@ -481,10 +856,18 @@ final class InsightsTest extends TestCase
             'source_url' => 'https://example.org/old',
         ];
         $updateAttrs = ['kind' => 'asked', 'idea_id' => 7];
+        $extractAttrs = [
+            'request_id' => 'interview-1',
+            'confirm' => true,
+            'messages' => [['from' => 'customer', 'text' => 'Original transcript']],
+        ];
+        $extractOriginal = $extractAttrs;
         $createOriginal = $createAttrs;
         $updateOriginal = $updateAttrs;
+        $queued = ['status' => 'queued'];
         $client->http->json(200, ['insight' => $insight]);
         $client->http->json(200, ['insight' => $insight]);
+        $client->http->json(200, ['extraction' => $queued]);
 
         self::assertSame(
             $insight,
@@ -494,10 +877,19 @@ final class InsightsTest extends TestCase
             $insight,
             $client->insights->update(42, $updateAttrs, kind: 'struggled', idea_id: null),
         );
+        self::assertSame(
+            $queued,
+            $client->insights->extract(
+                $extractAttrs,
+                request_id: 'interview-2',
+                messages: [['from' => 'customer', 'text' => 'Updated transcript']],
+            ),
+        );
 
         self::assertSame($createOriginal, $createAttrs);
         self::assertSame($updateOriginal, $updateAttrs);
-        self::assertSame(2, $client->http->requestCount());
+        self::assertSame($extractOriginal, $extractAttrs);
+        self::assertSame(3, $client->http->requestCount());
         $requests = $client->http->requests();
         $this->assertRequest(
             $requests[0],
@@ -511,6 +903,12 @@ final class InsightsTest extends TestCase
             'PATCH',
             'https://api.getgist.com/insights/42',
             '{"kind":"struggled","idea_id":null}',
+        );
+        $this->assertRequest(
+            $requests[2],
+            'POST',
+            'https://api.getgist.com/insights/extractions',
+            '{"request_id":"interview-2","confirm":true,"messages":[{"from":"customer","text":"Updated transcript"}]}',
         );
     }
 

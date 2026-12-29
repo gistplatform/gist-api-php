@@ -103,6 +103,7 @@ OAuth access tokens work only on the resources an app's scopes cover; elsewhere 
 | `ideaIssues->statusEvent` | Yes, with the `write_ideas` scope only on an OAuth token issued to the linked external provider application's Gist OAuth grant; workspace API keys and other OAuth applications get `403` |
 | `insights` (`list`, `find`) | Yes, with the `read_insights` scope; read-only keys may read |
 | `insights->create`, `insights->update` | Yes, with the `write_insights` scope; read-only keys get `403` |
+| `insights->extract`, `insights->extraction` | No: full workspace API key only; read-only keys get `403` and OAuth tokens get `401` |
 | `client->tokenInfo()` | Yes, with any valid token |
 | Everything else: `events->track`, subscription types, segments, forms, campaigns, companies, company properties, contact notes, company notes, pipelines, stages, deals, articles, collections, help center contents, article redirects, assets, news centers, news items, ecommerce | No: API key only |
 
@@ -953,9 +954,25 @@ $cleared = $client->insights->update(42, [
     'idea_id' => null,
     'source_url' => null,
 ]);
+
+// Submit a confirmed transcript; caller owns request_id and confirmation
+$submitted = $client->insights->extract([
+    'request_id' => 'interview-42',
+    'confirm' => true,
+    'messages' => [
+        ['from' => 'teammate', 'text' => 'We export every Friday.'],
+        ['from' => 'customer', 'text' => 'Need a calendar for me@example.org'],
+        ['from' => 'assistant', 'text' => 'I can share a sample.'],
+    ],
+]);
+
+// Retrieve explicitly later with the same full workspace key; never polls
+$extraction = $client->insights->extraction('interview-42');
 ```
 
 `insights->list` and `insights->find` require OAuth scope `read_insights` or a workspace API key (read-only keys may read). `insights->create` and `insights->update` require `write_insights` or a full workspace API key; read-only keys get `403`. `insights->list` returns a `Gist\Api\Page` with `pages`; `q`, `origin`, `source_name`, `kind`, `idea_id`, `from` and `to` (`YYYY-MM-DD` dates) plus `page` and `per_page` are retained across `nextPage()` and `autoPagingIter()`, and `total_count` stays on the wire outside the page. `insights->find`, `insights->create` and `insights->update` unwrap the `insight` envelope, preserving every server field including explicit nulls. `find` validates the ID locally. `create` and `update` send flat JSON attributes unchanged without new business validation: explicit `idea_id: null` and `source_url: null` clear links instead of being omitted, zero `quote_start` stays integer `0`, and Gist evidence uses `conversation_id`, `message_id`, `quote`, `quote_start` and `quote_length`. Caller-owned `request_id` is sent verbatim and omitted from the response; a reused key with a different payload returns plain `Gist\Api\ApiError` status `409` (`not_unique`, field `request_id`, message `Request already used`) without replaying. Disabled external capture, missing or hidden insights, and foreign targets return `404` (`Gist\Api\NotFoundError`); validation failures return `422` (`Gist\Api\UnprocessableEntityError`); permission and scope denials return `403` (`Gist\Api\PermissionError`). GET calls follow shared retry rules; writes are never retried after uncertain delivery, read timeout, reset or `5xx`, while `429` and pre-connection retries apply.
+
+`insights->extract` and `insights->extraction` require a full workspace API key for the same workspace. Read-only keys get `403` (`Gist\Api\PermissionError`), OAuth tokens get `401` (`Gist\Api\AuthenticationError`), and another full key in the same workspace gets `404` (`Gist\Api\NotFoundError`) for an existing request ID because results are stored under an opaque key derived from the credential and `request_id`. `insights->extract` sends the exact JSON attributes unchanged without business validation, never generates a `request_id`, never infers `confirm`, and never polls or fetches automatically: callers pass a string `request_id`, explicit `confirm: true` and ordered `messages` objects with `from` and `text` (`customer`, `teammate`, `assistant` or `bot`, at least one `customer`). It unwraps the `extraction` envelope in any state (including `queued`, `running`, `completed` and `failed`), preserving server fields. Repeating the same payload with the same key and `request_id` replays the server's existing extraction without resubmission, while changing messages for that `request_id` returns plain `Gist\Api\ApiError` status `409` (`not_unique`, field `request_id`, message `Request already used`). Missing/false confirmation, a missing ID or other validation failures surface `422` (`Gist\Api\UnprocessableEntityError`). `insights->extraction` validates `request_id` locally like an ID, percent-encodes the opaque value once as one path segment, sends GET without query or body, and unwraps the `extraction` envelope in any state without polling, resubmitting or calling `extract`. The same full key must be reused for retrieval. POST writes are never retried after uncertain delivery, read timeout, reset or `5xx`; `429` and pre-connection retries apply, while GET lookup follows shared GET retry rules. Error messages and client/resource debug output do not echo transcript text or credentials; avoid logging raw request attributes or headers.
 
 ## Assets
 
@@ -1235,7 +1252,7 @@ composer archive --format=zip --dir=/tmp
 ```
 
 - `vendor/bin/phpunit --log-junit build/junit.xml` runs the offline PHPUnit tests and writes the JUnit report to `build/junit.xml`. Automated tests never call the live API.
-- `php scripts/parity.php` checks callable PHP operations and executed PHPUnit cases against the coverage manifest (`scripts/parity/manifest.json`). It reads `build/junit.xml` by default; pass `--junit=PATH` to use another report. When given the path to the shared SDK contract, it also verifies the manifest against the contract; without it, CI verifies the manifest and executed PHPUnit report alone. The manifest covers 173 operations and 528 named cases.
+- `php scripts/parity.php` checks callable PHP operations and executed PHPUnit cases against the coverage manifest (`scripts/parity/manifest.json`). It reads `build/junit.xml` by default; pass `--junit=PATH` to use another report. When given the path to the shared SDK contract, it also verifies the manifest against the contract; without it, CI verifies the manifest and executed PHPUnit report alone. The manifest covers 175 operations and 532 named cases.
 - `composer archive --format=zip --dir=/tmp` builds the distribution archive. Inspect it before release: it should contain only `composer.json`, `LICENSE`, `README.md`, `CHANGELOG.md` and `src/*.php` (development files, tests, scripts and dotfiles are export-ignored). Install the archive in a clean Composer consumer project with `ext-curl` and no development dependencies to verify autoloading, package identity, MIT license and version.
 - CI runs Composer validation, PHPUnit with the JUnit report, PHPStan at maximum level, the parity check and an archive contents check on PHP 8.1 and the latest stable PHP.
 

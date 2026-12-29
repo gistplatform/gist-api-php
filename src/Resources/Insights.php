@@ -35,4 +35,16 @@ final class Insights extends ResourceBase
 
         return $this->httpPatch($this->path('insights', $insightId), $this->attributes($attrs, $kwargs), 'insight');
     }
+
+    public function extract(mixed $attrs = null, mixed ...$kwargs): mixed
+    {
+        return $this->httpPost('/insights/extractions', $this->attributes($attrs, $kwargs), 'extraction');
+    }
+
+    public function extraction(mixed $requestId): mixed
+    {
+        $id = $this->requireId($requestId, 'request_id');
+
+        return $this->httpGet($this->path('insights', 'extractions', $id), null, 'extraction');
+    }
 }

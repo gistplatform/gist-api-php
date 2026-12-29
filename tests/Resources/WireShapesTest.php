@@ -628,6 +628,47 @@ final class WireShapesTest extends TestCase
         self::assertSame($updateOriginal, $updateAttrs);
     }
 
+    public function testInsightExtractionPreservesCallerOrderConfirmationAndOpaqueId(): void
+    {
+        $client = new TestClient();
+        $queued = ['status' => 'queued'];
+        $client->http->json(200, ['extraction' => $queued]);
+        $attrs = [
+            'request_id' => 'interview-42',
+            'confirm' => true,
+            'messages' => [
+                ['from' => 'teammate', 'text' => 'We export every Friday.'],
+                ['from' => 'customer', 'text' => 'Need a calendar for me@example.org'],
+            ],
+        ];
+        $original = $attrs;
+
+        self::assertSame($queued, $client->insights->extract($attrs));
+        $this->assertSingleRequest(
+            $client,
+            'POST',
+            'https://api.getgist.com/insights/extractions',
+            '{"request_id":"interview-42","confirm":true,"messages":['
+            . '{"from":"teammate","text":"We export every Friday."},'
+            . '{"from":"customer","text":"Need a calendar for me@example.org"}]}',
+        );
+        self::assertSame($original, $attrs);
+
+        $client = new TestClient();
+        $client->http->json(200, ['extraction' => ['status' => 'completed', 'candidates' => []]]);
+        self::assertSame(
+            ['status' => 'completed', 'candidates' => []],
+            $client->insights->extraction('interview-42'),
+        );
+        $this->assertSingleRequest(
+            $client,
+            'GET',
+            'https://api.getgist.com/insights/extractions/interview-42',
+            null,
+        );
+        self::assertSame(1, $client->http->requestCount());
+    }
+
     public function testTicketWritesEncodeEmptyMapsAndKeepCallerInput(): void
     {
         $operations = [
