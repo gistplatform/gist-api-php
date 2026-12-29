@@ -879,17 +879,16 @@ $refreshed = $client->ideaIssues->refresh(42, 7);
 // Unlink issue 7; confirmation goes in the DELETE JSON body
 $unlinked = $client->ideaIssues->unlink(42, 7, confirm: true);
 
-// Submit a caller-owned status event using a separate client with the linked
-// external provider application's Gist OAuth grant (workspace keys get 403)
+// Link 8 belongs to the external provider. Use its application's OAuth grant.
+// Supply a unique UUID for each delivery and reuse the payload on retries.
 $providerClient = new Client(accessToken: $providerOAuthToken);
-$event = $providerClient->ideaIssues->statusEvent(
-    42,
-    7,
-    delivery_id: '123e4567-e89b-12d3-a456-426614174000', // reuse on explicit repeats
-    timestamp: 1_800_000_000, // Unix seconds within 300s
-    external_id: 'ext-7',
-    state_type: 'completed',
-);
+$payload = [
+    'delivery_id' => $deliveryUuid,
+    'timestamp' => time(), // Send within 300 seconds.
+    'external_id' => 'ext-7',
+    'state_type' => 'completed',
+];
+$event = $providerClient->ideaIssues->statusEvent(42, 8, $payload);
 echo $event['accepted'] ? 'accepted' : 'not accepted', "\n";
 ```
 
