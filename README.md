@@ -107,6 +107,7 @@ OAuth access tokens work only on the resources an app's scopes cover; elsewhere 
 | `boards` (`list`, `find`) | Yes, with the `read_ideas` scope; read-only keys may read |
 | `roadmap` (`list`, `find`) | Yes, with the `read_ideas` scope; read-only keys may read |
 | `posts` (`list`, `find`, `create`, `update`, `preview`, `publish`, `unpublish`, `statusPreview`, `changeStatus`) | Yes, with the `publish_feedback` scope; read-only keys get `403`, even on GET |
+| `newsItems->shippingPreview` | No: full workspace API key with publish access only; read-only keys get `403` and OAuth tokens get `401` |
 | `client->tokenInfo()` | Yes, with any valid token |
 | Everything else: `events->track`, subscription types, segments, forms, campaigns, companies, company properties, contact notes, company notes, pipelines, stages, deals, articles, collections, help center contents, article redirects, assets, news centers, news items, ecommerce | No: API key only |
 
@@ -1130,9 +1131,21 @@ $client->newsItems->create(
 );
 $client->newsItems->update(1, 4, translations: ['en' => ['title' => 'Updated reports']]);
 $client->newsItems->delete(1, 4);
+
+// Preview shipping ideas 42 and 57 in news center 3 without publishing.
+// The request takes the news center slug ID only (never a news item ID).
+$shippingPreview = $client->newsItems->shippingPreview(
+    3,
+    idea_ids: [42, 57],
+    ship_posts_on_publish: false,
+);
+// Inspect the proposed changes without logging the review token
+print_r($shippingPreview['changes']);
 ```
 
 News item translations map locale codes to `title`, optional `content`/`excerpt`; `labels` are matched against existing news center labels and never created. Deletes return `['message' => ...]`.
+
+`newsItems->shippingPreview` requires a full workspace API key with publish access: OAuth tokens get `401` and read-only keys get `403`. Pass the news center slug ID and ordered `idea_ids` plus optional `ship_posts_on_publish`; explicit `false` is preserved and omission stays omitted. `idea_ids` must contain 1–20 distinct positive IDs, and server validation (including duplicates) returns `422` (`Invalid News shipping parameters`). The call returns the unwrapped `preview` with `review`, ordered `changes` and unknown fields, never publishes or creates a news item, and makes no follow-up request. The client rejects missing/blank/`.`/`..` center IDs, non-associative attributes and any `shipping_review` key locally before I/O, never sending `shipping_review`. The POST retries only `429` and pre-connection failures and is never retried after an uncertain delivery, read timeout, reset or `5xx`.
 
 ## Ecommerce
 
@@ -1365,7 +1378,7 @@ composer archive --format=zip --dir=/tmp
 ```
 
 - `vendor/bin/phpunit --log-junit build/junit.xml` runs the offline PHPUnit tests and writes the JUnit report to `build/junit.xml`. Automated tests never call the live API.
-- `php scripts/parity.php` checks callable PHP operations and executed PHPUnit cases against the coverage manifest (`scripts/parity/manifest.json`). It reads `build/junit.xml` by default; pass `--junit=PATH` to use another report. When given the path to the shared SDK contract, it also verifies the manifest against the contract; without it, CI verifies the manifest and executed PHPUnit report alone. The manifest covers 188 operations and 558 named cases.
+- `php scripts/parity.php` checks callable PHP operations and executed PHPUnit cases against the coverage manifest (`scripts/parity/manifest.json`). It reads `build/junit.xml` by default; pass `--junit=PATH` to use another report. When given the path to the shared SDK contract, it also verifies the manifest against the contract; without it, CI verifies the manifest and executed PHPUnit report alone. The manifest covers 189 operations and 560 named cases.
 - `composer archive --format=zip --dir=/tmp` builds the distribution archive. Inspect it before release: it should contain only `composer.json`, `LICENSE`, `README.md`, `CHANGELOG.md` and `src/*.php` (development files, tests, scripts and dotfiles are export-ignored). Install the archive in a clean Composer consumer project with `ext-curl` and no development dependencies to verify autoloading, package identity, MIT license and version.
 - CI runs Composer validation, PHPUnit with the JUnit report, PHPStan at maximum level, the parity check and an archive contents check on PHP 8.1 and the latest stable PHP.
 

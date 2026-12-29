@@ -984,6 +984,60 @@ final class WireShapesTest extends TestCase
         );
     }
 
+    public function testNewsItemShippingPreviewPreservesOrderedIdeaIdsFalseUnknownFieldsAndCallerInput(): void
+    {
+        $preview = [
+            'review' => 'shipping-review-token-3',
+            'changes' => [[
+                'topic_id' => 42,
+                'idea' => 'open',
+                'next_idea' => 'shipped',
+                'post' => null,
+                'next_post' => null,
+                'state' => null,
+                'live_title' => null,
+                'can_update_both' => false,
+                'notification' => 'none',
+                'stops_release' => false,
+                'shared_release' => false,
+                'server_note' => 'kept',
+            ]],
+            'server_extra' => 'kept',
+        ];
+        $client = new TestClient();
+        $client->http->json(200, ['preview' => $preview, 'outer_extra' => 'ignored']);
+        $attrs = ['idea_ids' => [57, 42], 'ship_posts_on_publish' => true];
+        $original = $attrs;
+
+        self::assertSame(
+            $preview,
+            $client->newsItems->shippingPreview(3, $attrs, ship_posts_on_publish: false),
+        );
+        self::assertSame($original, $attrs);
+        $this->assertSingleRequest(
+            $client,
+            'POST',
+            'https://api.getgist.com/news_centers/3/news_items/shipping_preview',
+            '{"idea_ids":[57,42],"ship_posts_on_publish":false}',
+        );
+
+        $client = new TestClient();
+        $client->http->json(200, ['preview' => $preview]);
+        $omitted = ['idea_ids' => [42, 57]];
+        $originalOmitted = $omitted;
+
+        self::assertSame($preview, $client->newsItems->shippingPreview(3, $omitted));
+        self::assertSame($originalOmitted, $omitted);
+        $request = $this->assertSingleRequest(
+            $client,
+            'POST',
+            'https://api.getgist.com/news_centers/3/news_items/shipping_preview',
+            '{"idea_ids":[42,57]}',
+        );
+        $encoded = json_decode((string) $request->body, true, 512, JSON_THROW_ON_ERROR);
+        self::assertArrayNotHasKey('ship_posts_on_publish', $encoded);
+    }
+
     public function testTicketWritesEncodeEmptyMapsAndKeepCallerInput(): void
     {
         $operations = [

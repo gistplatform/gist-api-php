@@ -250,6 +250,9 @@ final class ParityCheckerTest extends TestCase
             'posts.status_preview',
             'posts.change_status',
         ];
+        $newsPreviewOperations = [
+            'news_items.shipping_preview',
+        ];
         $expectedOperations = array_merge(
             $baseOperations,
             $articleRedirectOperations,
@@ -265,7 +268,8 @@ final class ParityCheckerTest extends TestCase
             $insightsOperations,
             $boardRoadmapOperations,
             $postOperations,
-            $postPublicationOperations
+            $postPublicationOperations,
+            $newsPreviewOperations
         );
         $articleRedirectCases = [
             'RES-311',
@@ -411,6 +415,10 @@ final class ParityCheckerTest extends TestCase
             'RES-425',
             'RES-426',
         ];
+        $newsPreviewCases = [
+            'RES-427',
+            'RES-428',
+        ];
         $expectedCases = array_merge(
             array_map(static fn (int $number): string => sprintf('CORE-%03d', $number), range(1, 132)),
             array_map(static fn (int $number): string => sprintf('RES-%03d', $number), range(1, 310)),
@@ -427,12 +435,13 @@ final class ParityCheckerTest extends TestCase
             $insightsCases,
             $boardRoadmapCases,
             $postCases,
-            $postPublicationCases
+            $postPublicationCases,
+            $newsPreviewCases
         );
 
-        self::assertCount(188, $manifest['operations']);
+        self::assertCount(189, $manifest['operations']);
         self::assertSame($expectedOperations, $manifest['operations']);
-        self::assertCount(558, $manifest['cases']);
+        self::assertCount(560, $manifest['cases']);
         self::assertSame($expectedCases, $manifest['cases']);
         self::assertMatchesRegularExpression('/^[0-9a-f]{64}$/', (string) $manifest['contract_sha256']);
 
@@ -1558,6 +1567,61 @@ final class ParityCheckerTest extends TestCase
         );
         self::assertStringContainsString('Missing executed cases (1):', $stdout);
         self::assertStringContainsString("\n  RES-426\n", $stdout);
+    }
+
+    public function testMissingNewsShippingPreviewMethodOrCasesFailsParity(): void
+    {
+        $missingMethod = $this->createFixture([
+            'operations' => ['news_items.list', 'news_items.shipping_preview'],
+            'callable' => ['news_items.list'],
+            'cases' => ['RES-427', 'RES-428'],
+            'tests' => [
+                [
+                    'name' => 'testRES_427_news_items_shipping_preview',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->newsItems->shippingPreview(3, ['idea_ids' => [42, 57]]);",
+                ],
+                [
+                    'name' => 'testRES_428_news_items_list',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->newsItems->list(3);",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($missingMethod);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString(
+            'Parity check failed: 1/2 operations callable, 1/2 operations covered (callable and exercised), 2/2 cases covered.',
+            $stdout
+        );
+        self::assertStringContainsString(
+            'news_items.shipping_preview: method Gist\\Api\\Resources\\NewsItems::shippingPreview() is missing',
+            $stdout
+        );
+
+        $missingCases = $this->createFixture([
+            'operations' => ['news_items.shipping_preview'],
+            'cases' => ['RES-427', 'RES-428'],
+            'tests' => [
+                [
+                    'name' => 'testRES_427_news_items_shipping_preview',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->newsItems->shippingPreview(3, ['idea_ids' => [42, 57]]);",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($missingCases);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString(
+            'Parity check failed: 1/1 operations callable, 1/1 operations covered (callable and exercised), 1/2 cases covered.',
+            $stdout
+        );
+        self::assertStringContainsString('Missing executed cases (1):', $stdout);
+        self::assertStringContainsString("\n  RES-428\n", $stdout);
     }
 
     public function testInvalidAndMissingJunitReportsFailClearly(): void
