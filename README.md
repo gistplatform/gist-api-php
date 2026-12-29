@@ -101,6 +101,8 @@ OAuth access tokens work only on the resources an app's scopes cover; elsewhere 
 | `ideaIssues->create`, `ideaIssues->refresh`, `ideaIssues->unlink` | Yes, with the `write_ideas` scope; read-only keys get `403` |
 | `ideaIssues->update` | Yes, with the `publish_feedback` scope; read-only keys get `403` |
 | `ideaIssues->statusEvent` | Yes, with the `write_ideas` scope only on an OAuth token issued to the linked external provider application's Gist OAuth grant; workspace API keys and other OAuth applications get `403` |
+| `insights` (`list`, `find`) | Yes, with the `read_insights` scope; read-only keys may read |
+| `insights->create`, `insights->update` | Yes, with the `write_insights` scope; read-only keys get `403` |
 | `client->tokenInfo()` | Yes, with any valid token |
 | Everything else: `events->track`, subscription types, segments, forms, campaigns, companies, company properties, contact notes, company notes, pipelines, stages, deals, articles, collections, help center contents, article redirects, assets, news centers, news items, ecommerce | No: API key only |
 
@@ -894,6 +896,67 @@ echo $event['accepted'] ? 'accepted' : 'not accepted', "\n";
 
 `ideaIssues->list` and `ideaIssues->search` require OAuth scope `read_ideas` or a workspace API key; read-only keys may list and search. `ideaIssues->create`, `ideaIssues->refresh` and `ideaIssues->unlink` require `write_ideas` or a full workspace API key, while `ideaIssues->update` requires `publish_feedback` or a full workspace API key; read-only keys get `403`. `ideaIssues->statusEvent` requires a separate OAuth client authorized with the linked external provider application's Gist OAuth grant and `write_ideas`; workspace API keys and other OAuth applications get `403`. Refresh, status event and unlink also require `publish_feedback` when the link controls sync. All seven validate `idea_id` then `issue_id` locally, send no query parameters, and return the complete JSON object unchanged after checking the `issues` marker (`accepted` for `statusEvent`), preserving `providers`, `github_destination`, `jira_destination` and unknown top-level keys. `ideaIssues->list` returns a plain associative array, not a `Gist\Api\Page`, with no paging or `nextPage()`. `ideaIssues->search` sends the exact JSON attributes (`provider` as an external `app-N` and `query`) in one POST with no paging or link following. `ideaIssues->create` links an existing issue or creates a new one in one POST and returns the updated list result; the SDK sends attributes unchanged without new business validation, never generates `request_id`, never infers `confirm`, and never retries after an uncertain delivery (read timeout, reset or 5xx). Callers must pass explicit confirmation for Jira and external links and every creation, caller-owned `request_id` values, current revisions, destination selectors, GitHub destination fields and Jira scalar `fields`. `ideaIssues->update` sends one `PATCH` with the caller's exact attributes (`sync` and explicit `confirm`); the SDK never toggles sync or infers confirmation and does not validate sync, confirm, event UUIDs, timestamps or state types locally. `ideaIssues->refresh` sends a bodyless `POST` with no attributes, body or `Content-Type`, and surfaces a provider `503` after one attempt. `ideaIssues->unlink` sends `DELETE` with a JSON body carrying the caller's exact attributes (`confirm: true`, or `{}` when omitted) and never moves confirmation into the query string. `ideaIssues->statusEvent` sends the caller's `delivery_id`, `timestamp`, `external_id` and `state_type` unchanged, never regenerates them, and returns the whole accepted object including duplicate deliveries. A stale revision, changed destination or connection, or reused `request_id` with a different payload raises plain `Gist\Api\ApiError` with status `409` (`not_valid`, field `issue`) without replaying the request. Missing or hidden ideas and providers return `404` (`Gist\Api\NotFoundError`); validation failures return `422` (`Gist\Api\UnprocessableEntityError`); provider failures return `503` (`Gist\Api\ServerError`); Jira creation also requires a destination with `create_enabled`. POST, PATCH and DELETE writes are never replayed after uncertain delivery, read timeout, reset or 5xx; `429` follows the shared retry rules with identical bodies.
 
+## Insights
+
+```php
+<?php
+
+// List insights with filters and paging; total_count stays on the response wire
+$page = $client->insights->list([
+    'q' => 'Export report',
+    'origin' => 'external',
+    'source_name' => 'Support call',
+    'kind' => 'asked',
+    'idea_id' => 7,
+    'from' => '2026-01-01',
+    'to' => '2026-02-01',
+    'page' => 1,
+    'per_page' => 20,
+]);
+foreach ($page as $insight) {
+    echo $insight['id'], ' ', $insight['quote'], "\n";
+}
+$next = $page->nextPage();
+
+// Fetch one insight and remove the insight envelope
+$insight = $client->insights->find(42);
+
+// Capture external evidence; request_id is caller-owned and sent verbatim
+$external = $client->insights->create([
+    'origin' => 'external',
+    'kind' => 'asked',
+    'quote' => 'Export all results',
+    'said_at' => '2026-12-01T09:00:00Z',
+    'source_name' => 'Requests',
+    'source_url' => 'https://example.org/cases/12',
+    'external_id' => 'case-12',
+    'idea_id' => 7,
+    'contact_id' => 9,
+    'request_id' => 'case-12',
+]);
+
+// Or capture a Gist quote; quote_start 0 and quote_length are integer offsets
+$native = $client->insights->create(
+    origin: 'gist',
+    conversation_id: 42,
+    message_id: 7,
+    quote: 'Export',
+    quote_start: 0,
+    quote_length: 6,
+    kind: 'asked',
+    idea_id: 7,
+    request_id: 'gist-1',
+);
+
+// Explicit null clears the idea link and source URL; omission preserves fields
+$cleared = $client->insights->update(42, [
+    'idea_id' => null,
+    'source_url' => null,
+]);
+```
+
+`insights->list` and `insights->find` require OAuth scope `read_insights` or a workspace API key (read-only keys may read). `insights->create` and `insights->update` require `write_insights` or a full workspace API key; read-only keys get `403`. `insights->list` returns a `Gist\Api\Page` with `pages`; `q`, `origin`, `source_name`, `kind`, `idea_id`, `from` and `to` (`YYYY-MM-DD` dates) plus `page` and `per_page` are retained across `nextPage()` and `autoPagingIter()`, and `total_count` stays on the wire outside the page. `insights->find`, `insights->create` and `insights->update` unwrap the `insight` envelope, preserving every server field including explicit nulls. `find` validates the ID locally. `create` and `update` send flat JSON attributes unchanged without new business validation: explicit `idea_id: null` and `source_url: null` clear links instead of being omitted, zero `quote_start` stays integer `0`, and Gist evidence uses `conversation_id`, `message_id`, `quote`, `quote_start` and `quote_length`. Caller-owned `request_id` is sent verbatim and omitted from the response; a reused key with a different payload returns plain `Gist\Api\ApiError` status `409` (`not_unique`, field `request_id`, message `Request already used`) without replaying. Disabled external capture, missing or hidden insights, and foreign targets return `404` (`Gist\Api\NotFoundError`); validation failures return `422` (`Gist\Api\UnprocessableEntityError`); permission and scope denials return `403` (`Gist\Api\PermissionError`). GET calls follow shared retry rules; writes are never retried after uncertain delivery, read timeout, reset or `5xx`, while `429` and pre-connection retries apply.
+
 ## Assets
 
 ```php
@@ -1172,7 +1235,7 @@ composer archive --format=zip --dir=/tmp
 ```
 
 - `vendor/bin/phpunit --log-junit build/junit.xml` runs the offline PHPUnit tests and writes the JUnit report to `build/junit.xml`. Automated tests never call the live API.
-- `php scripts/parity.php` checks callable PHP operations and executed PHPUnit cases against the coverage manifest (`scripts/parity/manifest.json`). It reads `build/junit.xml` by default; pass `--junit=PATH` to use another report. When given the path to the shared SDK contract, it also verifies the manifest against the contract; without it, CI verifies the manifest and executed PHPUnit report alone. The manifest covers 169 operations and 520 named cases.
+- `php scripts/parity.php` checks callable PHP operations and executed PHPUnit cases against the coverage manifest (`scripts/parity/manifest.json`). It reads `build/junit.xml` by default; pass `--junit=PATH` to use another report. When given the path to the shared SDK contract, it also verifies the manifest against the contract; without it, CI verifies the manifest and executed PHPUnit report alone. The manifest covers 173 operations and 528 named cases.
 - `composer archive --format=zip --dir=/tmp` builds the distribution archive. Inspect it before release: it should contain only `composer.json`, `LICENSE`, `README.md`, `CHANGELOG.md` and `src/*.php` (development files, tests, scripts and dotfiles are export-ignored). Install the archive in a clean Composer consumer project with `ext-curl` and no development dependencies to verify autoloading, package identity, MIT license and version.
 - CI runs Composer validation, PHPUnit with the JUnit report, PHPStan at maximum level, the parity check and an archive contents check on PHP 8.1 and the latest stable PHP.
 

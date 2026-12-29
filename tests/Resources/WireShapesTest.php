@@ -568,6 +568,66 @@ final class WireShapesTest extends TestCase
         );
     }
 
+    public function testInsightWritesPreserveZeroOffsetsExplicitNullsAndExactWireBodies(): void
+    {
+        $client = new TestClient();
+        $client->http->json(200, [
+            'insight' => [
+                'id' => 43,
+                'origin' => 'gist',
+                'quote' => 'Export',
+                'quote_start' => 0,
+                'quote_length' => 6,
+                'idea_id' => 7,
+            ],
+        ]);
+        $attrs = [
+            'origin' => 'gist',
+            'conversation_id' => 42,
+            'message_id' => 7,
+            'quote' => 'Export',
+            'quote_start' => 0,
+            'quote_length' => 6,
+            'kind' => 'asked',
+            'idea_id' => 7,
+            'request_id' => 'gist-1',
+        ];
+        $original = $attrs;
+
+        $result = $client->insights->create($attrs);
+
+        self::assertSame(0, $result['quote_start']);
+        $this->assertSingleRequest(
+            $client,
+            'POST',
+            'https://api.getgist.com/insights',
+            '{"origin":"gist","conversation_id":42,"message_id":7,"quote":"Export",'
+            . '"quote_start":0,"quote_length":6,"kind":"asked","idea_id":7,"request_id":"gist-1"}',
+        );
+        self::assertSame($original, $attrs);
+
+        $client = new TestClient();
+        $cleared = [
+            'id' => 42,
+            'origin' => 'external',
+            'idea_id' => null,
+            'source_url' => null,
+            'found_by_ai' => false,
+        ];
+        $client->http->json(200, ['insight' => $cleared]);
+        $updateAttrs = ['idea_id' => null, 'source_url' => null];
+        $updateOriginal = $updateAttrs;
+
+        self::assertSame($cleared, $client->insights->update(42, $updateAttrs));
+        $this->assertSingleRequest(
+            $client,
+            'PATCH',
+            'https://api.getgist.com/insights/42',
+            '{"idea_id":null,"source_url":null}',
+        );
+        self::assertSame($updateOriginal, $updateAttrs);
+    }
+
     public function testTicketWritesEncodeEmptyMapsAndKeepCallerInput(): void
     {
         $operations = [
