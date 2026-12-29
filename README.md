@@ -1,6 +1,6 @@
 # gist-api-php
 
-The official PHP client for the [Gist API](https://developers.getgist.com/): contacts, conversations, companies, notes, deals and pipelines, events, tags, subscription types, segments, forms, campaigns, teams and teammates, help center articles and collections, news, file uploads and ecommerce.
+The official PHP client for the [Gist API](https://developers.getgist.com/): contacts, conversations, companies, notes, deals and pipelines, events, tags, subscription types, segments, forms, campaigns, teams and teammates, help center articles, collections and article redirects, news, file uploads and ecommerce.
 
 The Composer package is `gistplatform/gist-api` and the namespace is `Gist\Api`. The package requires PHP 8.1 or later and `ext-curl`, and has no runtime Composer dependencies.
 
@@ -93,7 +93,7 @@ OAuth access tokens work only on the resources an app's scopes cover; elsewhere 
 | `tags` | Yes |
 | `teams`, `teammates` | Yes |
 | `client->tokenInfo()` | Yes, with any valid token |
-| Everything else: `events->track`, subscription types, segments, forms, campaigns, companies, company properties, contact notes, company notes, pipelines, stages, deals, articles, collections, assets, news centers, news items, ecommerce | No: API key only |
+| Everything else: `events->track`, subscription types, segments, forms, campaigns, companies, company properties, contact notes, company notes, pipelines, stages, deals, articles, collections, article redirects, assets, news centers, news items, ecommerce | No: API key only |
 
 Read-only API keys allow GET requests and `conversations->search`; any other write raises `Gist\Api\PermissionError` (`403`). The API rate limit is 100 requests per 10 seconds per workspace. Requests over the limit return `429` (`Gist\Api\RateLimitError`); the client retries them as described under [Retries](#retries). Tokens are normalized once (`Bearer ` prefix trimmed, surrounding whitespace removed) and sent in a single `Authorization` header; the client keeps credentials out of URLs and debug output.
 
@@ -532,6 +532,38 @@ Until the API is fixed:
 
 - The page links of `articles->search` drop `search_text`, so `nextPage()` returns unfiltered results. Pass `'page'` yourself on each `search` call with the original `'search_text'`.
 
+## Article redirects
+
+```php
+<?php
+
+// List redirects (filters: locale, q, page, per_page up to 100)
+$redirects = $client->articleRedirects->list([
+    'locale' => 'en',
+    'q' => 'old',
+    'page' => 1,
+    'per_page' => 25,
+]);
+foreach ($redirects as $redirect) {
+    echo $redirect['from_url'], "\n";
+}
+
+// Find, create, update and delete
+$client->articleRedirects->find(8);
+$client->articleRedirects->create(
+    from_url: '/article/42-old.md?ref=email',
+    locale: 'en',
+    target_type: 'article',
+    target_id: 71,
+    anchor: '#tags',
+);
+// PATCH replaces the destination; omitting anchor clears it
+$client->articleRedirects->update(8, target_type: 'collection', target_id: 99);
+$client->articleRedirects->delete(8); // => ['id' => 8, 'deleted' => true]
+```
+
+These endpoints require a workspace API key; OAuth tokens are rejected. Read-only keys can list and find redirects but cannot create, update or delete them. `update` accepts only destination fields (`target_type`, `target_id`, `anchor`), and `delete` returns the whole `['id' => ..., 'deleted' => true]` body rather than a wrapped redirect.
+
 ## Assets
 
 ```php
@@ -810,7 +842,7 @@ composer archive --format=zip --dir=/tmp
 ```
 
 - `vendor/bin/phpunit --log-junit build/junit.xml` runs the offline PHPUnit tests and writes the JUnit report to `build/junit.xml`. Automated tests never call the live API.
-- `php scripts/parity.php` checks callable PHP operations and executed PHPUnit cases against the coverage manifest (`scripts/parity/manifest.json`). It reads `build/junit.xml` by default; pass `--junit=PATH` to use another report. When given the path to the shared SDK contract, it also verifies the manifest against the contract; without it, CI verifies the manifest and executed PHPUnit report alone. The manifest covers 130 operations and 442 named cases.
+- `php scripts/parity.php` checks callable PHP operations and executed PHPUnit cases against the coverage manifest (`scripts/parity/manifest.json`). It reads `build/junit.xml` by default; pass `--junit=PATH` to use another report. When given the path to the shared SDK contract, it also verifies the manifest against the contract; without it, CI verifies the manifest and executed PHPUnit report alone. The manifest covers 135 operations and 452 named cases.
 - `composer archive --format=zip --dir=/tmp` builds the distribution archive. Inspect it before release: it should contain only `composer.json`, `LICENSE`, `README.md`, `CHANGELOG.md` and `src/*.php` (development files, tests, scripts and dotfiles are export-ignored). Install the archive in a clean Composer consumer project with `ext-curl` and no development dependencies to verify autoloading, package identity, MIT license and version.
 - CI runs Composer validation, PHPUnit with the JUnit report, PHPStan at maximum level, the parity check and an archive contents check on PHP 8.1 and the latest stable PHP.
 

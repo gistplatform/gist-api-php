@@ -32,15 +32,168 @@ final class ParityCheckerTest extends TestCase
     {
         $manifest = Manifest::parseFile(dirname(__DIR__, 2) . '/scripts/parity/manifest.json');
 
-        self::assertCount(130, $manifest['operations']);
-        self::assertCount(442, $manifest['cases']);
-        self::assertSame(
-            array_merge(
-                array_map(static fn (int $number): string => sprintf('CORE-%03d', $number), range(1, 132)),
-                array_map(static fn (int $number): string => sprintf('RES-%03d', $number), range(1, 310))
-            ),
-            $manifest['cases']
+        $baseOperations = [
+            'client.token_info',
+            'contacts.list',
+            'contacts.find',
+            'contacts.find_by',
+            'contacts.create',
+            'contacts.delete',
+            'contacts.delete_by',
+            'contacts.batch_create',
+            'contacts.batch_status',
+            'contacts.companies',
+            'contacts.add_company',
+            'contacts.remove_company',
+            'conversations.list',
+            'conversations.search',
+            'conversations.find',
+            'conversations.create',
+            'conversations.update',
+            'conversations.delete',
+            'conversations.messages',
+            'conversations.reply',
+            'conversations.assign',
+            'conversations.unassign',
+            'conversations.prioritize',
+            'conversations.counts',
+            'conversations.team_counts',
+            'conversations.teammate_counts',
+            'conversations.tag',
+            'conversations.untag',
+            'events.list',
+            'events.track',
+            'tags.list',
+            'tags.create',
+            'tags.update',
+            'tags.tag_contacts',
+            'tags.untag_contacts',
+            'tags.delete',
+            'subscription_types.list',
+            'subscription_types.find',
+            'subscription_types.subscribe',
+            'subscription_types.unsubscribe',
+            'segments.list',
+            'segments.find',
+            'forms.list',
+            'forms.find',
+            'forms.submissions',
+            'forms.subscribe',
+            'campaigns.list',
+            'campaigns.find',
+            'campaigns.subscribe',
+            'campaigns.unsubscribe',
+            'teams.list',
+            'teams.find',
+            'teammates.list',
+            'teammates.find',
+            'teammates.find_by',
+            'companies.list',
+            'companies.find',
+            'companies.find_by',
+            'companies.create',
+            'companies.update',
+            'companies.delete',
+            'companies.contacts',
+            'company_properties.list',
+            'company_properties.create',
+            'contact_notes.list',
+            'contact_notes.find',
+            'contact_notes.create',
+            'contact_notes.update',
+            'contact_notes.delete',
+            'company_notes.list',
+            'company_notes.find',
+            'company_notes.create',
+            'company_notes.update',
+            'company_notes.delete',
+            'pipelines.list',
+            'pipelines.find',
+            'pipelines.create',
+            'pipelines.update',
+            'pipelines.delete',
+            'stages.list',
+            'stages.find',
+            'stages.create',
+            'stages.update',
+            'stages.delete',
+            'deals.list',
+            'deals.find',
+            'deals.find_by',
+            'deals.create',
+            'deals.update',
+            'deals.delete',
+            'articles.list',
+            'articles.find',
+            'articles.create',
+            'articles.update',
+            'articles.delete',
+            'articles.search',
+            'articles.settings',
+            'collections.list',
+            'collections.find',
+            'collections.create',
+            'collections.update',
+            'collections.delete',
+            'assets.upload',
+            'news_centers.list',
+            'news_centers.find',
+            'news_items.list',
+            'news_items.find',
+            'news_items.create',
+            'news_items.update',
+            'news_items.delete',
+            'ecommerce.stores.list',
+            'ecommerce.stores.find',
+            'ecommerce.stores.create',
+            'ecommerce.stores.update',
+            'ecommerce.customers.find',
+            'ecommerce.customers.create',
+            'ecommerce.customers.update',
+            'ecommerce.orders.create',
+            'ecommerce.orders.update',
+            'ecommerce.products.find',
+            'ecommerce.products.create',
+            'ecommerce.products.update',
+            'ecommerce.variants.find',
+            'ecommerce.variants.create',
+            'ecommerce.variants.update',
+            'ecommerce.categories.find',
+            'ecommerce.categories.create',
+            'ecommerce.categories.update',
+            'ecommerce.carts.create',
+            'ecommerce.carts.delete',
+        ];
+        $articleRedirectOperations = [
+            'article_redirects.list',
+            'article_redirects.find',
+            'article_redirects.create',
+            'article_redirects.update',
+            'article_redirects.delete',
+        ];
+        $expectedOperations = array_merge($baseOperations, $articleRedirectOperations);
+        $articleRedirectCases = [
+            'RES-311',
+            'RES-312',
+            'RES-313',
+            'RES-314',
+            'RES-315',
+            'RES-316',
+            'RES-317',
+            'RES-318',
+            'RES-319',
+            'RES-320',
+        ];
+        $expectedCases = array_merge(
+            array_map(static fn (int $number): string => sprintf('CORE-%03d', $number), range(1, 132)),
+            array_map(static fn (int $number): string => sprintf('RES-%03d', $number), range(1, 310)),
+            $articleRedirectCases
         );
+
+        self::assertCount(135, $manifest['operations']);
+        self::assertSame($expectedOperations, $manifest['operations']);
+        self::assertCount(452, $manifest['cases']);
+        self::assertSame($expectedCases, $manifest['cases']);
         self::assertMatchesRegularExpression('/^[0-9a-f]{64}$/', (string) $manifest['contract_sha256']);
 
         $contractPath = dirname(__DIR__, 3) . '/docs/sdk/contract.md';
@@ -360,6 +513,30 @@ final class ParityCheckerTest extends TestCase
         [$exit, $stdout, $stderr] = $this->runParity($driftedHash);
         self::assertNotSame(0, $exit, $stdout . $stderr);
         self::assertStringContainsString('Manifest contract_sha256 is stale; regenerate it from the contract', $stdout);
+    }
+
+    public function testContractArgumentRejectsManifestThatOmitsContractOperationsOrCases(): void
+    {
+        $fixture = $this->createFixture([
+            'operations' => ['client.token_info'],
+            'cases' => ['CORE-001'],
+            'contract_operations' => ['client.token_info', 'contacts.list'],
+            'contract_cases' => ['CORE-001', 'CORE-002'],
+            'withContract' => true,
+            'tests' => [
+                [
+                    'name' => 'testCORE_001_token_info',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->tokenInfo();",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($fixture);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString('Manifest drift (2):', $stdout);
+        self::assertStringContainsString('Contract operations missing from manifest: contacts.list', $stdout);
+        self::assertStringContainsString('Contract cases missing from manifest: CORE-002', $stdout);
     }
 
     public function testInvalidAndMissingJunitReportsFailClearly(): void

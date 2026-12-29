@@ -40,6 +40,7 @@ class Client
         'deals' => 'Gist\\Api\\Resources\\Deals',
         'articles' => 'Gist\\Api\\Resources\\Articles',
         'collections' => 'Gist\\Api\\Resources\\Collections',
+        'articleRedirects' => 'Gist\\Api\\Resources\\ArticleRedirects',
         'assets' => 'Gist\\Api\\Resources\\Assets',
         'newsCenters' => 'Gist\\Api\\Resources\\NewsCenters',
         'newsItems' => 'Gist\\Api\\Resources\\NewsItems',

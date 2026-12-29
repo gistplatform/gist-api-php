@@ -284,6 +284,7 @@ final class ClientTest extends TestCase
             'deals' => Resources\Deals::class,
             'articles' => Resources\Articles::class,
             'collections' => Resources\Collections::class,
+            'articleRedirects' => Resources\ArticleRedirects::class,
             'assets' => Resources\Assets::class,
             'newsCenters' => Resources\NewsCenters::class,
             'newsItems' => Resources\NewsItems::class,
