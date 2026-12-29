@@ -204,6 +204,14 @@ final class ParityCheckerTest extends TestCase
             'tickets.share',
             'tickets.delete',
         ];
+        $ideaOperations = [
+            'ideas.list',
+            'ideas.find',
+            'ideas.create',
+            'ideas.update',
+            'ideas.status_preview',
+            'ideas.change_status',
+        ];
         $expectedOperations = array_merge(
             $baseOperations,
             $articleRedirectOperations,
@@ -212,7 +220,8 @@ final class ParityCheckerTest extends TestCase
             $ticketSearchOperations,
             $ticketWriteOperations,
             $ticketPrivateOperations,
-            $ticketLinkOperations
+            $ticketLinkOperations,
+            $ideaOperations
         );
         $articleRedirectCases = [
             'RES-311',
@@ -280,6 +289,20 @@ final class ParityCheckerTest extends TestCase
             'RES-361',
             'RES-362',
         ];
+        $ideaCases = [
+            'RES-363',
+            'RES-364',
+            'RES-365',
+            'RES-366',
+            'RES-367',
+            'RES-368',
+            'RES-369',
+            'RES-370',
+            'RES-371',
+            'RES-372',
+            'RES-373',
+            'RES-374',
+        ];
         $expectedCases = array_merge(
             array_map(static fn (int $number): string => sprintf('CORE-%03d', $number), range(1, 132)),
             array_map(static fn (int $number): string => sprintf('RES-%03d', $number), range(1, 310)),
@@ -289,12 +312,13 @@ final class ParityCheckerTest extends TestCase
             $ticketSearchCases,
             $ticketWriteCases,
             $ticketPrivateCases,
-            $ticketLinkCases
+            $ticketLinkCases,
+            $ideaCases
         );
 
-        self::assertCount(156, $manifest['operations']);
+        self::assertCount(162, $manifest['operations']);
         self::assertSame($expectedOperations, $manifest['operations']);
-        self::assertCount(494, $manifest['cases']);
+        self::assertCount(506, $manifest['cases']);
         self::assertSame($expectedCases, $manifest['cases']);
         self::assertMatchesRegularExpression('/^[0-9a-f]{64}$/', (string) $manifest['contract_sha256']);
 
@@ -871,6 +895,87 @@ final class ParityCheckerTest extends TestCase
         );
         self::assertStringContainsString('Missing executed cases (1):', $stdout);
         self::assertStringContainsString("\n  RES-362\n", $stdout);
+    }
+
+    public function testMissingIdeasMethodOrCasesFailsParity(): void
+    {
+        $missingMethod = $this->createFixture([
+            'operations' => [
+                'ideas.list',
+                'ideas.find',
+                'ideas.create',
+                'ideas.update',
+                'ideas.status_preview',
+                'ideas.change_status',
+            ],
+            'callable' => [
+                'ideas.list',
+                'ideas.find',
+                'ideas.create',
+                'ideas.update',
+                'ideas.change_status',
+            ],
+            'cases' => ['RES-363', 'RES-365', 'RES-367', 'RES-369', 'RES-371', 'RES-373'],
+            'tests' => [
+                [
+                    'name' => 'testRES_363_ideas_list',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->ideas->list();",
+                ],
+                [
+                    'name' => 'testRES_365_ideas_find',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->ideas->find(42);",
+                ],
+                [
+                    'name' => 'testRES_367_ideas_create',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->ideas->create();",
+                ],
+                [
+                    'name' => 'testRES_369_ideas_update',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->ideas->update(42);",
+                ],
+                [
+                    'name' => 'testRES_371_ideas_status_preview',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->ideas->statusPreview(42);",
+                ],
+                [
+                    'name' => 'testRES_373_ideas_change_status',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->ideas->changeStatus(42);",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($missingMethod);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString(
+            'Parity check failed: 5/6 operations callable, 5/6 operations covered (callable and exercised), 6/6 cases covered.',
+            $stdout
+        );
+        self::assertStringContainsString(
+            'ideas.status_preview: method Gist\\Api\\Resources\\Ideas::statusPreview() is missing',
+            $stdout
+        );
+
+        $missingCases = $this->createFixture([
+            'operations' => ['ideas.change_status'],
+            'cases' => ['RES-373', 'RES-374'],
+            'tests' => [
+                [
+                    'name' => 'testRES_373_ideas_change_status',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n\$client->ideas->changeStatus(42);",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($missingCases);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString(
+            'Parity check failed: 1/1 operations callable, 1/1 operations covered (callable and exercised), 1/2 cases covered.',
+            $stdout
+        );
+        self::assertStringContainsString('Missing executed cases (1):', $stdout);
+        self::assertStringContainsString("\n  RES-374\n", $stdout);
     }
 
     public function testInvalidAndMissingJunitReportsFailClearly(): void

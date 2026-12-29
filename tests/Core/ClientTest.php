@@ -289,6 +289,7 @@ final class ClientTest extends TestCase
             'ticketTypes' => Resources\TicketTypes::class,
             'ticketStates' => Resources\TicketStates::class,
             'tickets' => Resources\Tickets::class,
+            'ideas' => Resources\Ideas::class,
             'assets' => Resources\Assets::class,
             'newsCenters' => Resources\NewsCenters::class,
             'newsItems' => Resources\NewsItems::class,
@@ -306,7 +307,7 @@ final class ClientTest extends TestCase
     public function testExportHidesCredentialsIncludingNestedResources(): void
     {
         $client = new Client('example-private-token');
-        foreach ([$client->companies, $client->ecommerce->stores, $client] as $object) {
+        foreach ([$client->companies, $client->ideas, $client->ecommerce->stores, $client] as $object) {
             self::assertStringNotContainsString('example-private-token', var_export($object, true));
         }
     }
