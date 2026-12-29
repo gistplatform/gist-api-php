@@ -251,7 +251,7 @@ final class ClientTest extends TestCase
         self::assertSame('GET', $request->method);
         self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
         self::assertSame('application/json', $request->headers['Accept'] ?? null);
-        self::assertSame('gist-api-php/1.0.0 php/' . PHP_VERSION, $request->headers['User-Agent'] ?? null);
+        self::assertSame('gist-api-php/1.1.0 php/' . PHP_VERSION, $request->headers['User-Agent'] ?? null);
         self::assertArrayNotHasKey('Content-Type', $request->headers);
     }
 
@@ -284,6 +284,17 @@ final class ClientTest extends TestCase
             'deals' => Resources\Deals::class,
             'articles' => Resources\Articles::class,
             'collections' => Resources\Collections::class,
+            'helpCenter' => Resources\HelpCenter::class,
+            'articleRedirects' => Resources\ArticleRedirects::class,
+            'ticketTypes' => Resources\TicketTypes::class,
+            'ticketStates' => Resources\TicketStates::class,
+            'tickets' => Resources\Tickets::class,
+            'ideas' => Resources\Ideas::class,
+            'ideaIssues' => Resources\IdeaIssues::class,
+            'insights' => Resources\Insights::class,
+            'boards' => Resources\Boards::class,
+            'roadmap' => Resources\Roadmap::class,
+            'posts' => Resources\Posts::class,
             'assets' => Resources\Assets::class,
             'newsCenters' => Resources\NewsCenters::class,
             'newsItems' => Resources\NewsItems::class,
@@ -301,7 +312,17 @@ final class ClientTest extends TestCase
     public function testExportHidesCredentialsIncludingNestedResources(): void
     {
         $client = new Client('example-private-token');
-        foreach ([$client->companies, $client->ecommerce->stores, $client] as $object) {
+        foreach ([
+            $client->companies,
+            $client->ideas,
+            $client->ideaIssues,
+            $client->insights,
+            $client->boards,
+            $client->roadmap,
+            $client->posts,
+            $client->ecommerce->stores,
+            $client,
+        ] as $object) {
             self::assertStringNotContainsString('example-private-token', var_export($object, true));
         }
     }

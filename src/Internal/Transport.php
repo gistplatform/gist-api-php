@@ -13,7 +13,7 @@ use InvalidArgumentException;
 
 final class Transport
 {
-    public const USER_AGENT = 'gist-api-php/1.0.0';
+    public const USER_AGENT = 'gist-api-php/1.1.0';
 
     public readonly string $baseUrl;
 

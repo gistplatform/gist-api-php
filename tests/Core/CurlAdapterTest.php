@@ -38,6 +38,63 @@ final class CurlAdapterTest extends TestCase
         }
     }
 
+    public function testLoopbackBodylessPostOmitsFormContentTypeAndChunkedEncoding(): void
+    {
+        $server = LoopbackServer::startOk();
+        try {
+            $transport = new Transport('tok', $server->url(), 2.0, 2.0, 0);
+
+            $refresh = $transport->request('POST', '/ideas/42/issues/7/refresh');
+            $created = $transport->request('POST', '/contacts', body: ['email' => 'a@example.com']);
+            $boundary = '----gist-test-boundary';
+            $multipart = "--{$boundary}\r\n"
+                . "Content-Disposition: form-data; name=\"file\"; filename=\"note.txt\"\r\n"
+                . "Content-Type: text/plain\r\n\r\n"
+                . "hello\r\n"
+                . "--{$boundary}--\r\n";
+            $uploaded = $transport->requestRaw(
+                'POST',
+                '/upload',
+                rawBody: $multipart,
+                contentType: 'multipart/form-data; boundary=' . $boundary,
+            );
+
+            self::assertIsArray($refresh);
+            self::assertIsArray($created);
+            self::assertInstanceOf(\stdClass::class, $uploaded);
+            $server->waitFor(static fn (array $state): bool => count($state['requests']) >= 3);
+            $state = $server->state();
+            self::assertSame(
+                ['/ideas/42/issues/7/refresh', '/contacts', '/upload'],
+                $state['paths']
+            );
+            self::assertCount(3, $state['requests']);
+
+            $bodyless = $state['requests'][0];
+            self::assertStringStartsWith('POST /ideas/42/issues/7/refresh HTTP/', $bodyless);
+            self::assertStringContainsString("Authorization: Bearer tok\r\n", $bodyless);
+            self::assertStringNotContainsStringIgnoringCase('content-type:', $bodyless);
+            self::assertStringNotContainsStringIgnoringCase('transfer-encoding:', $bodyless);
+            self::assertStringNotContainsStringIgnoringCase('chunked', $bodyless);
+            self::assertStringEndsWith("\r\n\r\n", $bodyless);
+
+            $json = $state['requests'][1];
+            self::assertStringStartsWith('POST /contacts HTTP/', $json);
+            self::assertStringContainsString("Content-Type: application/json\r\n", $json);
+            self::assertStringEndsWith('{"email":"a@example.com"}', $json);
+
+            $multipartRequest = $state['requests'][2];
+            self::assertStringStartsWith('POST /upload HTTP/', $multipartRequest);
+            self::assertStringContainsString(
+                "Content-Type: multipart/form-data; boundary={$boundary}\r\n",
+                $multipartRequest,
+            );
+            self::assertStringEndsWith($multipart, $multipartRequest);
+        } finally {
+            $server->stop();
+        }
+    }
+
     public function testCORE_131_delete_is_not_resent_when_connection_closes_without_response(): void
     {
         $server = LoopbackServer::startClose();

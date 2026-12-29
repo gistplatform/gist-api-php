@@ -6,6 +6,7 @@ namespace Gist\Api\Resources;
 
 use Gist\Api\Internal\ResourceBase;
 use Gist\Api\Page;
+use InvalidArgumentException;
 
 final class NewsItems extends ResourceBase
 {
@@ -75,6 +76,21 @@ final class NewsItems extends ResourceBase
             null,
             null,
             'message',
+        );
+    }
+
+    public function shippingPreview(mixed $newsCenterId, mixed $attrs = null, mixed ...$kwargs): mixed
+    {
+        $centerId = $this->requireId($newsCenterId, 'news_center_id');
+        $body = $this->attributes($attrs, $kwargs);
+        if (array_key_exists('shipping_review', $body)) {
+            throw new InvalidArgumentException('shipping_review is not accepted');
+        }
+
+        return $this->httpPost(
+            $this->path('news_centers', $centerId, 'news_items', 'shipping_preview'),
+            $body,
+            'preview',
         );
     }
 }
