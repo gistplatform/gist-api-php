@@ -734,6 +734,91 @@ final class WireShapesTest extends TestCase
         $this->assertSingleRequest($client, 'GET', 'https://api.getgist.com/roadmap/7', null);
     }
 
+    public function testPrivatePostReadsAndWritesPreserveDraftPayloadsUnknownFieldsAndCallerInput(): void
+    {
+        $client = new TestClient();
+        $post = [
+            'id' => 7,
+            'idea_id' => 42,
+            'state' => 'draft',
+            'version' => 2,
+            'status' => 'planned',
+            'draft' => [
+                'title' => 'Export filtered report',
+                'body_html' => '<p>Download the selected rows.</p>',
+                'board_id' => 3,
+                'assignee_id' => 5,
+            ],
+            'live' => null,
+            'votes' => 12,
+            'unknown_field' => ['kept' => true],
+        ];
+        $client->http->json(200, [
+            'posts' => [$post],
+            'total_count' => 1,
+            'pages' => ['next' => 'https://api.getgist.com/posts?state=draft&page=2'],
+        ]);
+        $filters = ['state' => 'draft', 'idea_id' => 42, 'page' => 1];
+        $originalFilters = $filters;
+
+        $page = $client->posts->list($filters);
+
+        self::assertSame([$post], $page->toArray());
+        self::assertSame($originalFilters, $filters);
+        self::assertFalse(property_exists($page, 'total_count'));
+        $this->assertSingleRequest(
+            $client,
+            'GET',
+            'https://api.getgist.com/posts?state=draft&idea_id=42&page=1',
+            null,
+        );
+
+        $client = new TestClient();
+        $client->http->json(200, ['post' => $post, 'extra' => 'ignored']);
+        self::assertSame($post, $client->posts->find(7));
+        $this->assertSingleRequest($client, 'GET', 'https://api.getgist.com/posts/7', null);
+
+        $client = new TestClient();
+        $client->http->json(200, ['post' => $post]);
+        $createAttrs = ['idea_id' => 42];
+        $originalCreateAttrs = $createAttrs;
+        self::assertSame($post, $client->posts->create($createAttrs, idea_id: 43));
+        self::assertSame($originalCreateAttrs, $createAttrs);
+        $this->assertSingleRequest(
+            $client,
+            'POST',
+            'https://api.getgist.com/posts',
+            '{"idea_id":43}',
+        );
+
+        $client = new TestClient();
+        $cleared = $post;
+        $cleared['version'] = 3;
+        $cleared['draft']['board_id'] = null;
+        $cleared['draft']['assignee_id'] = null;
+        $client->http->json(200, ['post' => $cleared]);
+        $attrs = [
+            'title' => 'Export filtered report',
+            'body_html' => '<p>Download the selected rows.</p>',
+            'board_id' => 3,
+            'assignee_id' => 5,
+            'version' => 2,
+        ];
+        $originalAttrs = $attrs;
+        self::assertSame(
+            $cleared,
+            $client->posts->update(7, $attrs, board_id: null, assignee_id: null),
+        );
+        self::assertSame($originalAttrs, $attrs);
+        $this->assertSingleRequest(
+            $client,
+            'PATCH',
+            'https://api.getgist.com/posts/7',
+            '{"title":"Export filtered report","body_html":"<p>Download the selected rows.</p>",'
+            . '"board_id":null,"assignee_id":null,"version":2}',
+        );
+    }
+
     public function testTicketWritesEncodeEmptyMapsAndKeepCallerInput(): void
     {
         $operations = [

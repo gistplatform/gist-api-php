@@ -294,6 +294,7 @@ final class ClientTest extends TestCase
             'insights' => Resources\Insights::class,
             'boards' => Resources\Boards::class,
             'roadmap' => Resources\Roadmap::class,
+            'posts' => Resources\Posts::class,
             'assets' => Resources\Assets::class,
             'newsCenters' => Resources\NewsCenters::class,
             'newsItems' => Resources\NewsItems::class,
@@ -318,6 +319,7 @@ final class ClientTest extends TestCase
             $client->insights,
             $client->boards,
             $client->roadmap,
+            $client->posts,
             $client->ecommerce->stores,
             $client,
         ] as $object) {

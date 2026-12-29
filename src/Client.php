@@ -50,6 +50,7 @@ class Client
         'insights' => 'Gist\\Api\\Resources\\Insights',
         'boards' => 'Gist\\Api\\Resources\\Boards',
         'roadmap' => 'Gist\\Api\\Resources\\Roadmap',
+        'posts' => 'Gist\\Api\\Resources\\Posts',
         'assets' => 'Gist\\Api\\Resources\\Assets',
         'newsCenters' => 'Gist\\Api\\Resources\\NewsCenters',
         'newsItems' => 'Gist\\Api\\Resources\\NewsItems',

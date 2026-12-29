@@ -1,6 +1,6 @@
 # gist-api-php
 
-The official PHP client for the [Gist API](https://developers.getgist.com/): contacts, conversations, companies, notes, deals and pipelines, events, tags, subscription types, segments, forms, campaigns, teams and teammates, help center articles, collections, help center contents and article redirects, tickets, ideas, boards, roadmap, insights, news, file uploads and ecommerce.
+The official PHP client for the [Gist API](https://developers.getgist.com/): contacts, conversations, companies, notes, deals and pipelines, events, tags, subscription types, segments, forms, campaigns, teams and teammates, help center articles, collections, help center contents and article redirects, tickets, ideas, boards, roadmap, private posts, insights, news, file uploads and ecommerce.
 
 The Composer package is `gistplatform/gist-api` and the namespace is `Gist\Api`. The package requires PHP 8.1 or later and `ext-curl`, and has no runtime Composer dependencies.
 
@@ -106,6 +106,7 @@ OAuth access tokens work only on the resources an app's scopes cover; elsewhere 
 | `insights->extract`, `insights->extraction` | No: full workspace API key only; read-only keys get `403` and OAuth tokens get `401` |
 | `boards` (`list`, `find`) | Yes, with the `read_ideas` scope; read-only keys may read |
 | `roadmap` (`list`, `find`) | Yes, with the `read_ideas` scope; read-only keys may read |
+| `posts` (`list`, `find`, `create`, `update`) | Yes, with the `publish_feedback` scope; read-only keys get `403`, even on GET |
 | `client->tokenInfo()` | Yes, with any valid token |
 | Everything else: `events->track`, subscription types, segments, forms, campaigns, companies, company properties, contact notes, company notes, pipelines, stages, deals, articles, collections, help center contents, article redirects, assets, news centers, news items, ecommerce | No: API key only |
 
@@ -940,6 +941,37 @@ $post = $client->roadmap->find(7);
 
 `roadmap->list` and `roadmap->find` require OAuth scope `read_ideas` or a workspace API key (read-only keys may read) and Feedback availability; missing, hidden or out-of-window resources return `404` (`Gist\Api\NotFoundError`, message `Couldn't find Public_roadmap`). `roadmap->list` accepts optional `board_id` and `status` plus paging (`page`, `per_page`; default page 1, per_page 50, max 60) and returns a `Gist\Api\Page` with `roadmap` records and `pages`; `total_count` stays on the wire outside the page, filters are preserved across lazy `nextPage()` and `autoPagingIter()` links without prefetching, next links resolve only against the configured `baseUrl` and iteration stops on repeated links. Malformed `board_id`, invalid `status`, unknown filters and malformed paging are sent unchanged and rejected by the server with `422` (`Gist\Api\UnprocessableEntityError`, code `invalid_record`, message `Invalid Feedback parameters`); an unknown board returns an empty page. Live rows carry `id` (public post ID), `title`, `body_html`, `board_id`, `status`, `votes` and `published_at`. `roadmap->find` validates `post_id` locally before any request (`InvalidArgumentException`, `post_id is required` or `post_id is invalid`), percent-encodes the path segment once, sends GET with no query or body, and unwraps the `post` envelope preserving every server field including unknown fields; unpublished, draft, missing or out-of-window posts return `404` without any draft lookup or fallback to private post routes. Permission and scope denials return `403` (`Gist\Api\PermissionError`). All four operations are GETs and follow shared GET retry rules; no local business validation occurs.
 
+## Posts
+
+```php
+<?php
+
+// List private posts filtered by state and idea; total_count stays on the wire
+$page = $client->posts->list(['state' => 'draft', 'idea_id' => 42, 'page' => 1, 'per_page' => 20]);
+foreach ($page as $post) {
+    echo $post['id'], ' ', $post['state'], ' ', $post['draft']['title'], "\n";
+}
+$next = $page->nextPage();
+
+// Fetch one private post; both draft and live payloads are preserved
+$post = $client->posts->find(7);
+
+// Create a draft from an idea (only idea_id is sent; duplicate ideas return 409)
+$draft = $client->posts->create(idea_id: 42);
+
+// Replace the complete versioned draft; explicit null clears board_id or assignee_id
+$updated = $client->posts->update(
+    7,
+    title: 'Export filtered reports',
+    body_html: '<p>Download the selected rows.</p>',
+    board_id: null,
+    assignee_id: null,
+    version: $post['version'],
+);
+```
+
+`posts->list`, `posts->find`, `posts->create` and `posts->update` require OAuth scope `publish_feedback` or a full workspace API key; read-only keys get `403` even on `GET` (`Feedback access denied` from the controller, while blocked writes use `This API key is read only`), and OAuth tokens without `publish_feedback` get `403`. Every operation requires Feedback availability and a portal with posts ready; missing, hidden or unavailable posts, ideas and portals return `404` (`Gist\Api\NotFoundError`, message `Couldn't find Post`). `posts->list` takes optional `state` (`draft`, `published` or `unpublished`), `idea_id` and paging (`page`, `per_page`; default page 1, per_page 50, max 60) and returns a `Gist\Api\Page` with `posts` records and `pages`; `total_count` stays on the wire outside the page, filters are preserved across lazy `nextPage()` and `autoPagingIter()` links without prefetching, and next links resolve only against the configured `baseUrl` and stop on repeated links. Unknown filters, invalid `state` or `idea_id`, and malformed paging are sent unchanged and rejected by the server with `422` (`Gist\Api\UnprocessableEntityError`, code `invalid_record`, message `Invalid Feedback parameters`); an unknown positive `idea_id` returns an empty page. Every post keeps `id`, `idea_id`, `state`, integer `version`, `status`, separate `draft` and `live` objects with `title`, `body_html`, `board_id` and `assignee_id` (`live` is null while unpublished), `votes` and any unknown fields. `posts->find` validates `id` locally before any request (`InvalidArgumentException`, `id is required` or `id is invalid`), percent-encodes the path segment once, sends GET with no query or body, and unwraps the `post` envelope. `posts->create` sends one POST with the caller's flat attributes and no query; the server creates a draft from `idea_id`, and a duplicate current post returns plain `Gist\Api\ApiError` with status `409` (`not_valid`, field `post`, message `Feedback changed or already exists`) without updating the existing post. `posts->update` sends one PATCH with the caller's full draft (`title`, `body_html`, `board_id`, `assignee_id`, integer `version`) and no query, preserving explicit JSON `null` for `board_id` and `assignee_id`; a stale or mismatched version returns `409` (`not_valid`) without previewing or publishing, and missing or extra keys, invalid fields and query parameters are server validation errors (`422`). Neither write strips unknown keys or mutates your arrays. `posts->list` and `posts->find` follow shared GET retry rules; `posts->create` and `posts->update` retry `429` and pre-connection failures only and are never retried after an uncertain delivery, read timeout, reset or `5xx`. Publication, preview and status actions are not part of this resource.
+
 ## Insights
 
 ```php
@@ -1295,7 +1327,7 @@ composer archive --format=zip --dir=/tmp
 ```
 
 - `vendor/bin/phpunit --log-junit build/junit.xml` runs the offline PHPUnit tests and writes the JUnit report to `build/junit.xml`. Automated tests never call the live API.
-- `php scripts/parity.php` checks callable PHP operations and executed PHPUnit cases against the coverage manifest (`scripts/parity/manifest.json`). It reads `build/junit.xml` by default; pass `--junit=PATH` to use another report. When given the path to the shared SDK contract, it also verifies the manifest against the contract; without it, CI verifies the manifest and executed PHPUnit report alone. The manifest covers 179 operations and 540 named cases.
+- `php scripts/parity.php` checks callable PHP operations and executed PHPUnit cases against the coverage manifest (`scripts/parity/manifest.json`). It reads `build/junit.xml` by default; pass `--junit=PATH` to use another report. When given the path to the shared SDK contract, it also verifies the manifest against the contract; without it, CI verifies the manifest and executed PHPUnit report alone. The manifest covers 183 operations and 548 named cases.
 - `composer archive --format=zip --dir=/tmp` builds the distribution archive. Inspect it before release: it should contain only `composer.json`, `LICENSE`, `README.md`, `CHANGELOG.md` and `src/*.php` (development files, tests, scripts and dotfiles are export-ignored). Install the archive in a clean Composer consumer project with `ext-curl` and no development dependencies to verify autoloading, package identity, MIT license and version.
 - CI runs Composer validation, PHPUnit with the JUnit report, PHPStan at maximum level, the parity check and an archive contents check on PHP 8.1 and the latest stable PHP.
 
