@@ -821,7 +821,7 @@ final class IdeaIssuesTest extends TestCase
                 'code' => 'not_found',
                 'field' => null,
                 'value' => null,
-                'message' => "Couldn't find IdeaIssue",
+                'message' => "Couldn't find Idea_issue",
             ]],
         ];
         $unavailable = [
@@ -895,7 +895,7 @@ final class IdeaIssuesTest extends TestCase
         } catch (NotFoundError $error) {
             self::assertSame(404, $error->status);
             self::assertSame('not_found', $error->apiCode);
-            self::assertSame("Couldn't find IdeaIssue", $error->getMessage());
+            self::assertSame("Couldn't find Idea_issue", $error->getMessage());
             self::assertSame($notFound['errors'], $error->errors);
         }
         try {
@@ -1202,7 +1202,7 @@ final class IdeaIssuesTest extends TestCase
                 'code' => 'not_found',
                 'field' => null,
                 'value' => null,
-                'message' => "Couldn't find IdeaIssue",
+                'message' => "Couldn't find Idea_issue",
             ]],
         ];
         $sharedErrors = ['errors' => ['Something went wrong. Please try again later.']];
@@ -1292,7 +1292,7 @@ final class IdeaIssuesTest extends TestCase
         } catch (NotFoundError $error) {
             self::assertSame(404, $error->status);
             self::assertSame('not_found', $error->apiCode);
-            self::assertSame("Couldn't find IdeaIssue", $error->getMessage());
+            self::assertSame("Couldn't find Idea_issue", $error->getMessage());
             self::assertSame($notFound['errors'], $error->errors);
         }
         try {

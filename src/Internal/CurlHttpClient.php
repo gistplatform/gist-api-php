@@ -97,9 +97,12 @@ final class CurlHttpClient implements HttpClient
         if ($method === 'GET') {
             curl_setopt($handle, CURLOPT_HTTPGET, true);
         } elseif ($method === 'POST') {
-            curl_setopt($handle, CURLOPT_POST, true);
             if ($request->body !== null && $request->body !== '') {
+                curl_setopt($handle, CURLOPT_POST, true);
                 curl_setopt($handle, CURLOPT_POSTFIELDS, $request->body);
+            } else {
+                // CURLOPT_POST without a body makes cURL send form Content-Type and chunked framing.
+                curl_setopt($handle, CURLOPT_CUSTOMREQUEST, 'POST');
             }
         } elseif ($method === 'PATCH' || $method === 'DELETE') {
             curl_setopt($handle, CURLOPT_CUSTOMREQUEST, $method);

@@ -788,6 +788,242 @@ final class ParityCheckerTest extends TestCase
         self::assertStringContainsString('Contract cases missing from manifest: CORE-002', $stdout);
     }
 
+    public function testMissingArticleRedirectMethodOrCasesFailsParity(): void
+    {
+        $missingMethod = $this->createFixture([
+            'operations' => [
+                'article_redirects.list',
+                'article_redirects.find',
+                'article_redirects.create',
+                'article_redirects.update',
+                'article_redirects.delete',
+            ],
+            'callable' => [
+                'article_redirects.list',
+                'article_redirects.find',
+                'article_redirects.create',
+                'article_redirects.delete',
+            ],
+            'cases' => ['RES-311', 'RES-313', 'RES-315', 'RES-317', 'RES-319'],
+            'tests' => [
+                [
+                    'name' => 'testRES_311_article_redirects_list',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->articleRedirects->list();",
+                ],
+                [
+                    'name' => 'testRES_313_article_redirects_find',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->articleRedirects->find(8);",
+                ],
+                [
+                    'name' => 'testRES_315_article_redirects_create',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->articleRedirects->create();",
+                ],
+                [
+                    'name' => 'testRES_317_article_redirects_update',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->articleRedirects->update(8);",
+                ],
+                [
+                    'name' => 'testRES_319_article_redirects_delete',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->articleRedirects->delete(8);",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($missingMethod);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString(
+            'Parity check failed: 4/5 operations callable, 4/5 operations covered (callable and exercised), 5/5 cases covered.',
+            $stdout
+        );
+        self::assertStringContainsString(
+            'article_redirects.update: method Gist\\Api\\Resources\\ArticleRedirects::update() is missing',
+            $stdout
+        );
+
+        $missingCases = $this->createFixture([
+            'operations' => ['article_redirects.delete'],
+            'cases' => ['RES-319', 'RES-320'],
+            'tests' => [
+                [
+                    'name' => 'testRES_319_article_redirects_delete',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->articleRedirects->delete(8);",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($missingCases);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString(
+            'Parity check failed: 1/1 operations callable, 1/1 operations covered (callable and exercised), 1/2 cases covered.',
+            $stdout
+        );
+        self::assertStringContainsString('Missing executed cases (1):', $stdout);
+        self::assertStringContainsString("\n  RES-320\n", $stdout);
+    }
+
+    public function testMissingCollectionContentMethodOrCasesFailsParity(): void
+    {
+        $missingMethod = $this->createFixture([
+            'operations' => [
+                'collections.contents',
+                'collections.update_contents',
+                'help_center.contents',
+                'help_center.update_contents',
+            ],
+            'callable' => [
+                'collections.contents',
+                'collections.update_contents',
+                'help_center.contents',
+            ],
+            'cases' => ['RES-321', 'RES-323', 'RES-325', 'RES-327'],
+            'tests' => [
+                [
+                    'name' => 'testRES_321_collections_contents',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->collections->contents('42');",
+                ],
+                [
+                    'name' => 'testRES_323_collections_update_contents',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->collections->updateContents('42');",
+                ],
+                [
+                    'name' => 'testRES_325_help_center_contents',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->helpCenter->contents();",
+                ],
+                [
+                    'name' => 'testRES_327_help_center_update_contents',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->helpCenter->updateContents();",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($missingMethod);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString(
+            'Parity check failed: 3/4 operations callable, 3/4 operations covered (callable and exercised), 4/4 cases covered.',
+            $stdout
+        );
+        self::assertStringContainsString(
+            'help_center.update_contents: method Gist\\Api\\Resources\\HelpCenter::updateContents() is missing',
+            $stdout
+        );
+
+        $missingCases = $this->createFixture([
+            'operations' => ['collections.contents'],
+            'cases' => ['RES-321', 'RES-322'],
+            'tests' => [
+                [
+                    'name' => 'testRES_321_collections_contents',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->collections->contents('42');",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($missingCases);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString(
+            'Parity check failed: 1/1 operations callable, 1/1 operations covered (callable and exercised), 1/2 cases covered.',
+            $stdout
+        );
+        self::assertStringContainsString('Missing executed cases (1):', $stdout);
+        self::assertStringContainsString("\n  RES-322\n", $stdout);
+    }
+
+    public function testMissingTicketTypeStateAndReadMethodOrCasesFailsParity(): void
+    {
+        $missingMethod = $this->createFixture([
+            'operations' => [
+                'ticket_types.list',
+                'ticket_types.find',
+                'ticket_states.list',
+                'tickets.list',
+                'tickets.find',
+            ],
+            'callable' => [
+                'ticket_types.list',
+                'ticket_states.list',
+                'tickets.list',
+                'tickets.find',
+            ],
+            'cases' => ['RES-329', 'RES-331', 'RES-333', 'RES-335', 'RES-337'],
+            'tests' => [
+                [
+                    'name' => 'testRES_329_ticket_types_list',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->ticketTypes->list();",
+                ],
+                [
+                    'name' => 'testRES_331_ticket_types_find',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->ticketTypes->find(7);",
+                ],
+                [
+                    'name' => 'testRES_333_ticket_states_list',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->ticketStates->list();",
+                ],
+                [
+                    'name' => 'testRES_335_tickets_list',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->tickets->list();",
+                ],
+                [
+                    'name' => 'testRES_337_tickets_find',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->tickets->find(7);",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($missingMethod);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString(
+            'Parity check failed: 4/5 operations callable, 4/5 operations covered (callable and exercised), 5/5 cases covered.',
+            $stdout
+        );
+        self::assertStringContainsString(
+            'ticket_types.find: method Gist\\Api\\Resources\\TicketTypes::find() is missing',
+            $stdout
+        );
+
+        $missingCases = $this->createFixture([
+            'operations' => ['tickets.find'],
+            'cases' => ['RES-337', 'RES-338'],
+            'tests' => [
+                [
+                    'name' => 'testRES_337_tickets_find',
+                    'code' => "\$client = new \\Gist\\Api\\Client('tok');\n"
+                        . "\$client->tickets->find(7);",
+                ],
+            ],
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runParity($missingCases);
+
+        self::assertNotSame(0, $exit, $stdout . $stderr);
+        self::assertStringContainsString(
+            'Parity check failed: 1/1 operations callable, 1/1 operations covered (callable and exercised), 1/2 cases covered.',
+            $stdout
+        );
+        self::assertStringContainsString('Missing executed cases (1):', $stdout);
+        self::assertStringContainsString("\n  RES-338\n", $stdout);
+    }
+
     public function testMissingTicketSearchMethodOrCasesFailsParity(): void
     {
         $missingMethod = $this->createFixture([

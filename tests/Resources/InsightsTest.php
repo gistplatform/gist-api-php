@@ -669,7 +669,7 @@ final class InsightsTest extends TestCase
                 'code' => 'not_found',
                 'field' => null,
                 'value' => null,
-                'message' => "Couldn't find InsightExtraction",
+                'message' => "Couldn't find Insight_extraction",
             ]],
         ];
         $invalid = ['errors' => [['code' => 'invalid_record', 'message' => 'Invalid Feedback parameters']]];
@@ -701,7 +701,7 @@ final class InsightsTest extends TestCase
         } catch (NotFoundError $error) {
             self::assertSame(404, $error->status);
             self::assertSame('not_found', $error->apiCode);
-            self::assertSame("Couldn't find InsightExtraction", $error->getMessage());
+            self::assertSame("Couldn't find Insight_extraction", $error->getMessage());
             self::assertStringNotContainsString('other-full-key', (string) $error);
         }
         try {
