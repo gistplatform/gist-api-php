@@ -92,8 +92,8 @@ OAuth access tokens work only on the resources an app's scopes cover; elsewhere 
 | `events->list` | Yes (`events->track` is API key only) |
 | `tags` | Yes |
 | `teams`, `teammates` | Yes |
-| `ticketTypes`, `ticketStates`, `tickets` (`list`, `find`, `search`) | Yes, with the `read_tickets` scope |
-| `tickets->create`, `tickets->update`, `conversations->convertToTicket` | Yes, with the `write_tickets` scope; customer creation and conversion also require `write_conversations` |
+| `ticketTypes`, `ticketStates`, `tickets` (`list`, `find`, `search`, `messages`) | Yes, with the `read_tickets` scope |
+| `tickets->create`, `tickets->update`, `tickets->addNote`, `tickets->assign`, `tickets->changeStatus`, `conversations->convertToTicket` | Yes, with the `write_tickets` scope; customer creation and conversion also require `write_conversations` |
 | `client->tokenInfo()` | Yes, with any valid token |
 | Everything else: `events->track`, subscription types, segments, forms, campaigns, companies, company properties, contact notes, company notes, pipelines, stages, deals, articles, collections, help center contents, article redirects, assets, news centers, news items, ecommerce | No: API key only |
 
@@ -681,9 +681,37 @@ $updated = $client->tickets->update(
     skip_notifications: false,
     from: ['type' => 'teammate', 'teammate_id' => 5],
 );
+
+// Read private notes on an internal ticket with numbered-page or cursor filters
+$notes = $client->tickets->messages(7, [
+    'per_page' => 50,
+    'order_by' => 'created_at',
+    'order' => 'desc',
+]);
+foreach ($notes as $note) {
+    echo $note['body'], "\n";
+}
+
+// Add a private note; message_type defaults to note and public replies are rejected
+$note = $client->tickets->addNote(7, teammate_id: 5, body: 'Stock checked', message_type: 'note');
+$botNote = $client->tickets->addNote(7, from: ['type' => 'bot'], body: 'Automated note');
+
+// Assign a teammate or team, or clear the assignment with explicit null
+$assigned = $client->tickets->assign(7, assignee_id: 5, from: ['type' => 'bot']);
+$teamAssigned = $client->tickets->assign(7, assignee_id: 9, assignee_type: 'team');
+$unassigned = $client->tickets->assign(7, assignee_id: null);
+
+// Close or snooze an internal ticket; snooze_until is Unix seconds
+$closed = $client->tickets->changeStatus(7, state: 'closed', from: ['type' => 'bot']);
+$snoozed = $client->tickets->changeStatus(
+    7,
+    state: 'snoozed',
+    snooze_until: 1_800_000_000,
+    email: 'ada@example.com',
+);
 ```
 
-`ticketTypes->list`, `ticketTypes->find`, `ticketStates->list`, `tickets->list`, `tickets->search` and `tickets->find` require the `read_tickets` OAuth scope or a workspace API key; read-only keys are allowed because the API allowlists `POST /tickets/search`. `tickets->create`, `tickets->update` and `conversations->convertToTicket` require `write_tickets` or a full workspace API key; customer creation and conversion also require `write_conversations` for OAuth tokens, and read-only keys get `403`. `tickets->create` and `convertToTicket` POST JSON with HTTP `201`, `tickets->update` PATCHes JSON with `200`, and all three unwrap the `ticket` envelope while preserving unknown ticket fields. `tickets->create` accepts a customer shape with `contact` and `message`, or an internal shape with `conversation_id`, `team_assigned_id` and `teammate_assigned_id`; omitting `team_assigned_id` inherits the type default while explicit `null` keeps no team. `convertToTicket` validates the conversation ID locally, puts it in the path, accepts `ticket_type_id` plus shared fields and actor, and never replays a lost conversion; a duplicate raises plain `Gist\Api\ApiError` with status `409` and the existing ticket under `ticket` in `$error->body` without a third request. `tickets->update` preserves `false` `skip_notifications`, explicit `null` and nested custom `fields`; the client sends attributes unchanged without new business validation, and writes are never retried after an uncertain delivery (read timeout, reset or 5xx). `ticketTypes` and `ticketStates` are single-page lists with no pagination metadata. `tickets->list` and `tickets->search` return a `Gist\Api\Page`; an empty result comes back as `{"tickets":{}}` and an empty page. `tickets->search` sends the `filter_query` array as JSON (always including `[]` when omitted) and puts paging plus `created_since`/`updated_since` Unix-second filters in the query; page links re-POST the original JSON body snapshot, never GET, and a repeated next link stops `autoPagingIter()`. `per_page` defaults to 50 and is capped at 150; `sort` or `order_by` accepts `updated_at` or `created_at` and `order` accepts `asc` or `desc`. Cursor pages return `pages['starting_after']` and `pages['next']`; `nextPage()` and `autoPagingIter()` follow `pages['next']` and preserve cursor suffixes and filters. When tickets are unavailable for the workspace, these reads return `404` (`Gist\Api\NotFoundError`).
+`ticketTypes->list`, `ticketTypes->find`, `ticketStates->list`, `tickets->list`, `tickets->search`, `tickets->find` and `tickets->messages` require the `read_tickets` OAuth scope or a workspace API key; read-only keys are allowed because the API allowlists `POST /tickets/search` and GET notes. `tickets->create`, `tickets->update`, `tickets->addNote`, `tickets->assign`, `tickets->changeStatus` and `conversations->convertToTicket` require `write_tickets` or a full workspace API key; customer creation and conversion also require `write_conversations` for OAuth tokens, and read-only keys get `403`. `tickets->create` and `convertToTicket` POST JSON with HTTP `201`, `tickets->update` PATCHes JSON with `200`, and all three unwrap the `ticket` envelope while preserving unknown ticket fields. `tickets->create` accepts a customer shape with `contact` and `message`, or an internal shape with `conversation_id`, `team_assigned_id` and `teammate_assigned_id`; omitting `team_assigned_id` inherits the type default while explicit `null` keeps no team. `convertToTicket` validates the conversation ID locally, puts it in the path, accepts `ticket_type_id` plus shared fields and actor, and never replays a lost conversion; a duplicate raises plain `Gist\Api\ApiError` with status `409` and the existing ticket under `ticket` in `$error->body` without a third request. `tickets->update` preserves `false` `skip_notifications`, explicit `null` and nested custom `fields`; the client sends attributes unchanged without new business validation, and writes are never retried after an uncertain delivery (read timeout, reset or 5xx). `ticketTypes` and `ticketStates` are single-page lists with no pagination metadata. `tickets->list` and `tickets->search` return a `Gist\Api\Page`; an empty result comes back as `{"tickets":{}}` and an empty page. `tickets->search` sends the `filter_query` array as JSON (always including `[]` when omitted) and puts paging plus `created_since`/`updated_since` Unix-second filters in the query; page links re-POST the original JSON body snapshot, never GET, and a repeated next link stops `autoPagingIter()`. `tickets->messages` returns a `Gist\Api\Page` of private notes on an internal ticket (newest first by default) with the same paging, sort/order and opaque cursor options, preserving ascending `updated_at` `.bound` cursor suffixes; an empty result returns `{"messages":[],"pages":{}}`. `per_page` defaults to 50 and is capped at 150; `sort` or `order_by` accepts `updated_at` or `created_at` and `order` accepts `asc` or `desc`. Cursor pages return `pages['starting_after']` and `pages['next']`; `nextPage()` and `autoPagingIter()` follow `pages['next']` and preserve cursor suffixes and filters. `tickets->addNote` POSTs to `/tickets/{ticket_id}/messages` and unwraps the `message` envelope, preserving the actor (`teammate_id`, `email` or `from` bot/teammate) and `body`; the client sends attributes unchanged, so a public `message_type: 'reply'` surfaces the server's `422` `internal_ticket_notes_only` error without starting a conversation call. `tickets->assign` PATCHes `/tickets/{ticket_id}/assign` and unwraps the updated `ticket`; `assignee_type: 'team'` assigns a team and an explicit `assignee_id: null` clears teammate and team assignment. `tickets->changeStatus` PATCHes `/tickets/{ticket_id}/status`, unwraps the updated `ticket`, preserves `snoozed_until` timestamps and surfaces the customer-ticket `422` `use_conversation` refusal without attempting a conversation call. All three private writes validate `ticket_id` locally before I/O, send JSON with `Content-Type: application/json` and are never retried after an uncertain delivery. When tickets are unavailable or missing for the workspace, these reads and writes return `404` (`Gist\Api\NotFoundError`).
 
 ## Assets
 
@@ -963,7 +991,7 @@ composer archive --format=zip --dir=/tmp
 ```
 
 - `vendor/bin/phpunit --log-junit build/junit.xml` runs the offline PHPUnit tests and writes the JUnit report to `build/junit.xml`. Automated tests never call the live API.
-- `php scripts/parity.php` checks callable PHP operations and executed PHPUnit cases against the coverage manifest (`scripts/parity/manifest.json`). It reads `build/junit.xml` by default; pass `--junit=PATH` to use another report. When given the path to the shared SDK contract, it also verifies the manifest against the contract; without it, CI verifies the manifest and executed PHPUnit report alone. The manifest covers 148 operations and 478 named cases.
+- `php scripts/parity.php` checks callable PHP operations and executed PHPUnit cases against the coverage manifest (`scripts/parity/manifest.json`). It reads `build/junit.xml` by default; pass `--junit=PATH` to use another report. When given the path to the shared SDK contract, it also verifies the manifest against the contract; without it, CI verifies the manifest and executed PHPUnit report alone. The manifest covers 152 operations and 486 named cases.
 - `composer archive --format=zip --dir=/tmp` builds the distribution archive. Inspect it before release: it should contain only `composer.json`, `LICENSE`, `README.md`, `CHANGELOG.md` and `src/*.php` (development files, tests, scripts and dotfiles are export-ignored). Install the archive in a clean Composer consumer project with `ext-curl` and no development dependencies to verify autoloading, package identity, MIT license and version.
 - CI runs Composer validation, PHPUnit with the JUnit report, PHPStan at maximum level, the parity check and an archive contents check on PHP 8.1 and the latest stable PHP.
 

@@ -52,4 +52,38 @@ final class Tickets extends ResourceBase
 
         return $this->httpPatch($this->path('tickets', $ticketId), $body, 'ticket');
     }
+
+    /**
+     * @param array<string, mixed> $filters
+     */
+    public function messages(mixed $ticketId, array $filters = []): Page
+    {
+        $id = $this->requireId($ticketId, 'ticket_id');
+
+        return $this->listAt($this->path('tickets', $id, 'messages'), $filters, 'messages');
+    }
+
+    public function addNote(mixed $ticketId, mixed $attrs = null, mixed ...$kwargs): mixed
+    {
+        $id = $this->requireId($ticketId, 'ticket_id');
+        $body = $this->normalizeTicketWriteMaps($this->attributes($attrs, $kwargs));
+
+        return $this->httpPost($this->path('tickets', $id, 'messages'), $body, 'message');
+    }
+
+    public function assign(mixed $ticketId, mixed $attrs = null, mixed ...$kwargs): mixed
+    {
+        $id = $this->requireId($ticketId, 'ticket_id');
+        $body = $this->normalizeTicketWriteMaps($this->attributes($attrs, $kwargs));
+
+        return $this->httpPatch($this->path('tickets', $id, 'assign'), $body, 'ticket');
+    }
+
+    public function changeStatus(mixed $ticketId, mixed $attrs = null, mixed ...$kwargs): mixed
+    {
+        $id = $this->requireId($ticketId, 'ticket_id');
+        $body = $this->normalizeTicketWriteMaps($this->attributes($attrs, $kwargs));
+
+        return $this->httpPatch($this->path('tickets', $id, 'status'), $body, 'ticket');
+    }
 }

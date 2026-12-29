@@ -409,6 +409,27 @@ final class WireShapesTest extends TestCase
                 'ticket',
                 200,
             ],
+            'tickets.add_note' => [
+                fn (TestClient $c) => $c->tickets->addNote(5),
+                'POST',
+                'https://api.getgist.com/tickets/5/messages',
+                'message',
+                200,
+            ],
+            'tickets.assign' => [
+                fn (TestClient $c) => $c->tickets->assign(5),
+                'PATCH',
+                'https://api.getgist.com/tickets/5/assign',
+                'ticket',
+                200,
+            ],
+            'tickets.change_status' => [
+                fn (TestClient $c) => $c->tickets->changeStatus(5),
+                'PATCH',
+                'https://api.getgist.com/tickets/5/status',
+                'ticket',
+                200,
+            ],
         ];
 
         foreach ($cases as $label => [$call, $method, $url, $envelope, $status]) {
