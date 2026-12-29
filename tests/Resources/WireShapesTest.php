@@ -819,6 +819,171 @@ final class WireShapesTest extends TestCase
         );
     }
 
+    public function testPrivatePostPublicationPreservesReviewFlagsUnknownFieldsAndCallerInput(): void
+    {
+        $draft = [
+            'title' => 'Export filtered report',
+            'body_html' => '<p>Download the selected rows.</p>',
+            'board_id' => 3,
+            'assignee_id' => 5,
+        ];
+        $client = new TestClient();
+        $preview = [
+            'post' => [
+                'id' => 7,
+                'idea_id' => 42,
+                'state' => 'draft',
+                'version' => 2,
+                'status' => 'planned',
+                'draft' => $draft,
+                'live' => null,
+                'votes' => 12,
+            ],
+            'status' => 'planned',
+            'idea_status' => 'open',
+            'audience' => [
+                'news_center_id' => null,
+                'ideas_on' => true,
+                'roadmap_on' => true,
+                'show_considering' => false,
+                'site_live' => false,
+            ],
+            'names' => [],
+            'image_alts' => [],
+            'links' => [],
+            'images' => 0,
+            'review' => 'post-review-token-7',
+            'unknown_field' => ['kept' => true],
+        ];
+        $client->http->json(200, ['preview' => $preview, 'extra' => 'ignored']);
+        $previewAttrs = ['version' => 2, 'status' => 'planned'];
+        $originalPreviewAttrs = $previewAttrs;
+
+        self::assertSame(
+            $preview,
+            $client->posts->preview(7, $previewAttrs, status: 'in_progress'),
+        );
+        self::assertSame($originalPreviewAttrs, $previewAttrs);
+        $this->assertSingleRequest(
+            $client,
+            'POST',
+            'https://api.getgist.com/posts/7/preview',
+            '{"version":2,"status":"in_progress"}',
+        );
+
+        $client = new TestClient();
+        $published = [
+            'id' => 7,
+            'idea_id' => 42,
+            'state' => 'published',
+            'version' => 3,
+            'status' => 'planned',
+            'draft' => $draft,
+            'live' => $draft,
+            'votes' => 12,
+            'unknown_field' => ['kept' => true],
+        ];
+        $client->http->json(200, ['post' => $published, 'extra' => 'ignored']);
+        $publishAttrs = [
+            'version' => 2,
+            'status' => 'planned',
+            'review' => 'post-review-token-7',
+        ];
+        $originalPublishAttrs = $publishAttrs;
+
+        self::assertSame($published, $client->posts->publish(7, $publishAttrs));
+        self::assertSame($originalPublishAttrs, $publishAttrs);
+        $this->assertSingleRequest(
+            $client,
+            'POST',
+            'https://api.getgist.com/posts/7/publish',
+            '{"version":2,"status":"planned","review":"post-review-token-7"}',
+        );
+
+        $client = new TestClient();
+        $unpublished = [
+            'id' => 8,
+            'idea_id' => 57,
+            'state' => 'unpublished',
+            'version' => 5,
+            'status' => 'in_progress',
+            'draft' => $draft,
+            'live' => $draft,
+            'votes' => 8,
+            'unknown_field' => ['kept' => true],
+        ];
+        $client->http->json(200, ['post' => $unpublished]);
+        self::assertSame($unpublished, $client->posts->unpublish(8, version: 4));
+        $this->assertSingleRequest(
+            $client,
+            'POST',
+            'https://api.getgist.com/posts/8/unpublish',
+            '{"version":4}',
+        );
+
+        $client = new TestClient();
+        $statusPreview = [
+            'topic_id' => 57,
+            'idea' => 'planned',
+            'next_idea' => 'planned',
+            'post' => 'in_progress',
+            'next_post' => 'planned',
+            'state' => 'published',
+            'live_title' => 'Scheduled exports',
+            'can_update_both' => true,
+            'notification' => 'followers',
+            'review' => 'status-review-token-8',
+            'stops_release' => false,
+            'shared_release' => false,
+            'unknown_field' => ['kept' => true],
+        ];
+        $client->http->json(200, ['preview' => $statusPreview, 'extra' => 'ignored']);
+        $statusAttrs = ['version' => 4, 'status' => 'planned', 'update_both' => false];
+        $originalStatusAttrs = $statusAttrs;
+
+        self::assertSame($statusPreview, $client->posts->statusPreview(8, $statusAttrs));
+        self::assertSame($originalStatusAttrs, $statusAttrs);
+        self::assertFalse($statusAttrs['update_both']);
+        $request = $this->assertSingleRequest(
+            $client,
+            'POST',
+            'https://api.getgist.com/posts/8/status_preview',
+            '{"version":4,"status":"planned","update_both":false}',
+        );
+        $encoded = json_decode((string) $request->body, true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame(false, $encoded['update_both']);
+
+        $client = new TestClient();
+        $changed = [
+            'id' => 8,
+            'idea_id' => 57,
+            'state' => 'published',
+            'version' => 5,
+            'status' => 'planned',
+            'draft' => $draft,
+            'live' => $draft,
+            'votes' => 8,
+            'unknown_field' => ['kept' => true],
+        ];
+        $client->http->json(200, ['post' => $changed, 'extra' => 'ignored']);
+        $changeAttrs = [
+            'version' => 4,
+            'status' => 'planned',
+            'update_both' => false,
+            'review' => $statusPreview['review'],
+        ];
+        $originalChangeAttrs = $changeAttrs;
+
+        self::assertSame($changed, $client->posts->changeStatus(8, $changeAttrs));
+        self::assertSame($originalChangeAttrs, $changeAttrs);
+        $this->assertSingleRequest(
+            $client,
+            'POST',
+            'https://api.getgist.com/posts/8/change_status',
+            '{"version":4,"status":"planned","update_both":false,"review":"status-review-token-8"}',
+        );
+    }
+
     public function testTicketWritesEncodeEmptyMapsAndKeepCallerInput(): void
     {
         $operations = [

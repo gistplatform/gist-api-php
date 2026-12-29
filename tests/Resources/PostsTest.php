@@ -952,6 +952,1515 @@ final class PostsTest extends TestCase
         self::assertSame(1, $bad->http->requestCount());
     }
 
+    public function testRES_417_posts_preview_previews_the_versioned_status_and_unwraps_the_review_without_publishing(): void
+    {
+        $client = new TestClient();
+        $preview = $this->postPreview();
+        $client->http->json(200, ['preview' => $preview, 'extra' => 'ignored']);
+        $attrs = ['version' => 2, 'status' => 'planned'];
+        $originalAttrs = $attrs;
+
+        $result = $client->posts->preview(7, $attrs);
+
+        self::assertSame($preview, $result);
+        self::assertSame('post-review-token-7', $result['review']);
+        self::assertSame($this->draftPost(), $result['post']);
+        self::assertSame('planned', $result['status']);
+        self::assertSame('open', $result['idea_status']);
+        self::assertSame($originalAttrs, $attrs);
+        $request = $this->assertSingleRequest(
+            $client,
+            'POST',
+            'https://api.getgist.com/posts/7/preview',
+            '{"version":2,"status":"planned"}',
+        );
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+        self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+        self::assertStringNotContainsString('?', $request->url);
+        self::assertSame(1, $client->http->requestCount());
+    }
+
+    public function testRES_418_posts_preview_validates_inputs_encodes_path_ids_enforces_permissions_and_applies_write_retry_rules(): void
+    {
+        $client = new TestClient();
+        $readonly = new TestClient('sk-gist-read-only');
+        $oauth = new TestClient('oauth-no-publish');
+        $retrying = new TestClient(maxRetries: 2);
+        $url = 'https://api.getgist.com/posts/7/preview';
+        $encodedUrl = 'https://api.getgist.com/posts/p%2F1%20%2B%40%2Ev1/preview';
+        $missingUrl = 'https://api.getgist.com/posts/99/preview';
+        $previewBody = '{"version":2,"status":"planned"}';
+        $attrs = ['version' => 2, 'status' => 'planned'];
+        $originalAttrs = $attrs;
+        $invalidPayloads = [
+            '{"status":"planned"}' => ['status' => 'planned'],
+            '{"version":"2","status":"planned"}' => ['version' => '2', 'status' => 'planned'],
+            '{"version":2,"status":"planned","review":"post-review-token-7"}' => [
+                'version' => 2,
+                'status' => 'planned',
+                'review' => 'post-review-token-7',
+            ],
+            '{"version":2,"status":"blocked"}' => ['version' => 2, 'status' => 'blocked'],
+        ];
+        $conflict = [
+            'errors' => [[
+                'code' => 'not_valid',
+                'field' => 'post',
+                'value' => null,
+                'message' => 'Feedback changed or already exists',
+            ]],
+        ];
+        $invalid = [
+            'errors' => [['code' => 'invalid_record', 'message' => 'Invalid Feedback parameters']],
+        ];
+        $readonlyError = [
+            'errors' => [['code' => 'action_forbidden', 'message' => 'This API key is read only']],
+        ];
+        $forbidden = [
+            'errors' => [['code' => 'action_forbidden', 'message' => 'Feedback access denied']],
+        ];
+        $missing = [
+            'errors' => [[
+                'code' => 'not_found',
+                'field' => null,
+                'value' => null,
+                'message' => "Couldn't find Post",
+            ]],
+        ];
+        $unavailable = ['status' => 'error', 'errors' => 'Unavailable'];
+        $cause = new RuntimeException('read timed out');
+        $preview = $this->postPreview();
+        $client->http->json(422, $invalid);
+        for ($index = 0; $index < 4; $index++) {
+            $client->http->json(422, $invalid);
+        }
+        $client->http->json(404, $missing);
+        $retrying->http->json(409, $conflict);
+        $retrying->http->json(429, ['message' => 'Too many requests']);
+        $retrying->http->json(200, ['preview' => $preview]);
+        $retrying->http->json(503, $unavailable);
+        $retrying->http->fail(TransportFailure::readTimeout($cause));
+        $readonly->http->json(403, $readonlyError);
+        $oauth->http->json(403, $forbidden);
+
+        foreach ([null, '', ' ', '.', '..'] as $invalidId) {
+            $message = in_array($invalidId, [null, '', ' '], true) ? 'id is required' : 'id is invalid';
+            $this->assertInvalidArgument(fn () => $client->posts->preview($invalidId, $attrs), $message);
+        }
+        $this->assertTypeError(
+            fn () => $client->posts->preview(7, 'bad'),
+            'attributes must be an associative array',
+        );
+        $this->assertInvalidArgument(
+            fn () => $client->posts->preview(7, ['not', 'a', 'map']),
+            'attributes must be an associative array',
+        );
+        $this->assertInvalidArgument(
+            fn () => $client->posts->preview('.', 'bad'),
+            'id is invalid',
+        );
+        self::assertSame(0, $client->http->requestCount());
+
+        $this->assertApiFailure(
+            fn () => $client->posts->preview('p/1 +@.v1', $attrs),
+            UnprocessableEntityError::class,
+            422,
+            'invalid_record',
+            'Invalid Feedback parameters',
+            $invalid['errors'],
+        );
+        foreach ($invalidPayloads as $payload) {
+            $this->assertApiFailure(
+                fn () => $client->posts->preview(7, $payload),
+                UnprocessableEntityError::class,
+                422,
+                'invalid_record',
+                'Invalid Feedback parameters',
+                $invalid['errors'],
+            );
+        }
+        self::assertSame($originalAttrs, $attrs);
+        $this->assertApiFailure(
+            fn () => $retrying->posts->preview(7, ['version' => 1, 'status' => 'planned']),
+            ApiError::class,
+            409,
+            'not_valid',
+            'Feedback changed or already exists',
+            $conflict['errors'],
+        );
+        self::assertSame(1, $retrying->http->requestCount());
+        self::assertSame([], $retrying->pauses);
+        $this->assertApiFailure(
+            fn () => $client->posts->preview(99, $attrs),
+            NotFoundError::class,
+            404,
+            'not_found',
+            "Couldn't find Post",
+            $missing['errors'],
+        );
+        $this->assertApiFailure(
+            fn () => $readonly->posts->preview(7, ['version' => 5, 'status' => 'planned']),
+            PermissionError::class,
+            403,
+            'action_forbidden',
+            'This API key is read only',
+            $readonlyError['errors'],
+            ['sk-gist-read-only'],
+        );
+        $this->assertApiFailure(
+            fn () => $oauth->posts->preview(7, ['version' => 5, 'status' => 'planned']),
+            PermissionError::class,
+            403,
+            'action_forbidden',
+            'Feedback access denied',
+            $forbidden['errors'],
+            ['oauth-no-publish'],
+        );
+        self::assertSame(
+            $preview,
+            $retrying->posts->preview(7, ['version' => 6, 'status' => 'planned']),
+        );
+        self::assertSame([1.0], $retrying->pauses);
+        $countAfterRetry = $retrying->http->requestCount();
+        self::assertSame(3, $countAfterRetry);
+        $this->assertApiFailure(
+            fn () => $retrying->posts->preview(7, ['version' => 7, 'status' => 'planned']),
+            ServerError::class,
+            503,
+            null,
+            'Unavailable',
+            [],
+        );
+        self::assertSame($countAfterRetry + 1, $retrying->http->requestCount());
+        try {
+            $retrying->posts->preview(7, ['version' => 8, 'status' => 'planned']);
+            self::fail('Expected ConnectionError');
+        } catch (ConnectionError $error) {
+            self::assertSame($cause, $error->cause);
+            self::assertStringNotContainsString('tok', (string) $error);
+        }
+        self::assertSame($countAfterRetry + 2, $retrying->http->requestCount());
+        self::assertSame([1.0], $retrying->pauses);
+        self::assertSame([], $client->pauses);
+        self::assertSame([], $readonly->pauses);
+        self::assertSame([], $oauth->pauses);
+        self::assertSame($originalAttrs, $attrs);
+        foreach ([$client, $readonly, $oauth, $retrying] as $instance) {
+            $this->assertCredentialsHidden(
+                $instance,
+                ['tok', 'sk-gist-read-only', 'oauth-no-publish'],
+            );
+        }
+
+        $requests = $client->http->requests();
+        self::assertCount(6, $requests);
+        $expectedClient = [
+            ['POST', $encodedUrl, $previewBody],
+        ];
+        foreach (array_keys($invalidPayloads) as $body) {
+            $expectedClient[] = ['POST', $url, $body];
+        }
+        $expectedClient[] = ['POST', $missingUrl, $previewBody];
+        foreach ($expectedClient as $index => [$method, $urlExpected, $body]) {
+            $this->assertRequest($requests[$index], $method, $urlExpected, $body);
+        }
+        $this->assertSingleRequest(
+            $readonly,
+            'POST',
+            $url,
+            '{"version":5,"status":"planned"}',
+            'Bearer sk-gist-read-only',
+        );
+        $this->assertSingleRequest(
+            $oauth,
+            'POST',
+            $url,
+            '{"version":5,"status":"planned"}',
+            'Bearer oauth-no-publish',
+        );
+        $retryingRequests = $retrying->http->requests();
+        self::assertCount(5, $retryingRequests);
+        $expectedRetrying = [
+            ['POST', $url, '{"version":1,"status":"planned"}'],
+            ['POST', $url, '{"version":6,"status":"planned"}'],
+            ['POST', $url, '{"version":6,"status":"planned"}'],
+            ['POST', $url, '{"version":7,"status":"planned"}'],
+            ['POST', $url, '{"version":8,"status":"planned"}'],
+        ];
+        foreach ($expectedRetrying as $index => [$method, $urlExpected, $body]) {
+            $this->assertRequest($retryingRequests[$index], $method, $urlExpected, $body);
+        }
+        $all = array_merge(
+            $requests,
+            $readonly->http->requests(),
+            $oauth->http->requests(),
+            $retryingRequests,
+        );
+        self::assertCount(13, $all);
+        foreach ($all as $request) {
+            self::assertSame('POST', $request->method);
+            self::assertStringEndsWith('/preview', $request->url);
+            self::assertStringNotContainsString('?', $request->url);
+            self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+            foreach (['/publish', '/unpublish', '/status_preview', '/change_status'] as $action) {
+                self::assertStringNotContainsString($action, $request->url);
+            }
+        }
+    }
+
+    public function testRES_419_posts_publish_publishes_the_reviewed_version_and_unwraps_the_published_post_envelope(): void
+    {
+        $client = new TestClient();
+        $published = $this->publishedPost();
+        $client->http->json(200, ['post' => $published, 'extra' => 'ignored']);
+        $attrs = [
+            'version' => 2,
+            'status' => 'planned',
+            'review' => 'post-review-token-7',
+        ];
+        $originalAttrs = $attrs;
+
+        $result = $client->posts->publish(7, $attrs);
+
+        self::assertSame($published, $result);
+        self::assertSame('published', $result['state']);
+        self::assertSame(3, $result['version']);
+        self::assertSame('planned', $result['status']);
+        self::assertSame($this->draftPost()['draft'], $result['live']);
+        self::assertSame($originalAttrs, $attrs);
+        $request = $this->assertSingleRequest(
+            $client,
+            'POST',
+            'https://api.getgist.com/posts/7/publish',
+            '{"version":2,"status":"planned","review":"post-review-token-7"}',
+        );
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+        self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+        self::assertStringNotContainsString('?', $request->url);
+        self::assertSame(1, $client->http->requestCount());
+    }
+
+    public function testRES_420_posts_publish_rejects_stale_or_mismatched_reviews_and_versions_validates_inputs_enforces_permissions_and_applies_write_retry_rules(): void
+    {
+        $client = new TestClient();
+        $readonly = new TestClient('sk-gist-read-only');
+        $oauth = new TestClient('oauth-no-publish');
+        $retrying = new TestClient(maxRetries: 2);
+        $url = 'https://api.getgist.com/posts/7/publish';
+        $encodedUrl = 'https://api.getgist.com/posts/p%2F1%20%2B%40%2Ev1/publish';
+        $missingUrl = 'https://api.getgist.com/posts/99/publish';
+        $publishBody = '{"version":2,"status":"planned","review":"post-review-token-7"}';
+        $attrs = [
+            'version' => 2,
+            'status' => 'planned',
+            'review' => 'post-review-token-7',
+        ];
+        $originalAttrs = $attrs;
+        $invalidPayloads = [
+            '{"version":2,"status":"planned"}' => ['version' => 2, 'status' => 'planned'],
+            '{"version":2,"status":"planned","review":"   "}' => [
+                'version' => 2,
+                'status' => 'planned',
+                'review' => '   ',
+            ],
+            '{"version":2,"status":"planned","review":"post-review-token-7","extra":true}' => [
+                'version' => 2,
+                'status' => 'planned',
+                'review' => 'post-review-token-7',
+                'extra' => true,
+            ],
+            '{"version":"2","status":"planned","review":"post-review-token-7"}' => [
+                'version' => '2',
+                'status' => 'planned',
+                'review' => 'post-review-token-7',
+            ],
+            '{"version":2,"status":"blocked","review":"post-review-token-7"}' => [
+                'version' => 2,
+                'status' => 'blocked',
+                'review' => 'post-review-token-7',
+            ],
+        ];
+        $conflict = [
+            'errors' => [[
+                'code' => 'not_valid',
+                'field' => 'post',
+                'value' => null,
+                'message' => 'Feedback changed or already exists',
+            ]],
+        ];
+        $invalid = [
+            'errors' => [['code' => 'invalid_record', 'message' => 'Invalid Feedback parameters']],
+        ];
+        $readonlyError = [
+            'errors' => [['code' => 'action_forbidden', 'message' => 'This API key is read only']],
+        ];
+        $forbidden = [
+            'errors' => [['code' => 'action_forbidden', 'message' => 'Feedback access denied']],
+        ];
+        $missing = [
+            'errors' => [[
+                'code' => 'not_found',
+                'field' => null,
+                'value' => null,
+                'message' => "Couldn't find Post",
+            ]],
+        ];
+        $unavailable = ['status' => 'error', 'errors' => 'Unavailable'];
+        $cause = new RuntimeException('read timed out');
+        $published = $this->publishedPost();
+        $client->http->json(422, $invalid);
+        for ($index = 0; $index < 5; $index++) {
+            $client->http->json(422, $invalid);
+        }
+        $client->http->json(404, $missing);
+        for ($index = 0; $index < 3; $index++) {
+            $retrying->http->json(409, $conflict);
+        }
+        $retrying->http->json(429, ['message' => 'Too many requests']);
+        $retrying->http->json(200, ['post' => $published]);
+        $retrying->http->json(503, $unavailable);
+        $retrying->http->fail(TransportFailure::readTimeout($cause));
+        $readonly->http->json(403, $readonlyError);
+        $oauth->http->json(403, $forbidden);
+
+        foreach ([null, '', ' ', '.', '..'] as $invalidId) {
+            $message = in_array($invalidId, [null, '', ' '], true) ? 'id is required' : 'id is invalid';
+            $this->assertInvalidArgument(fn () => $client->posts->publish($invalidId, $attrs), $message);
+        }
+        $this->assertTypeError(
+            fn () => $client->posts->publish(7, 'bad'),
+            'attributes must be an associative array',
+        );
+        $this->assertInvalidArgument(
+            fn () => $client->posts->publish(7, ['not', 'a', 'map']),
+            'attributes must be an associative array',
+        );
+        $this->assertInvalidArgument(
+            fn () => $client->posts->publish('.', 'bad'),
+            'id is invalid',
+        );
+        self::assertSame(0, $client->http->requestCount());
+
+        $this->assertApiFailure(
+            fn () => $client->posts->publish('p/1 +@.v1', $attrs),
+            UnprocessableEntityError::class,
+            422,
+            'invalid_record',
+            'Invalid Feedback parameters',
+            $invalid['errors'],
+        );
+        foreach ($invalidPayloads as $payload) {
+            $this->assertApiFailure(
+                fn () => $client->posts->publish(7, $payload),
+                UnprocessableEntityError::class,
+                422,
+                'invalid_record',
+                'Invalid Feedback parameters',
+                $invalid['errors'],
+            );
+        }
+        self::assertSame($originalAttrs, $attrs);
+        $conflicts = [
+            ['version' => 2, 'status' => 'planned', 'review' => 'stale-review'],
+            ['version' => 1, 'status' => 'planned', 'review' => 'post-review-token-7'],
+            ['version' => 2, 'status' => 'in_progress', 'review' => 'post-review-token-7'],
+        ];
+        foreach ($conflicts as $conflictAttrs) {
+            $this->assertApiFailure(
+                fn () => $retrying->posts->publish(7, $conflictAttrs),
+                ApiError::class,
+                409,
+                'not_valid',
+                'Feedback changed or already exists',
+                $conflict['errors'],
+            );
+        }
+        self::assertSame(3, $retrying->http->requestCount());
+        self::assertSame([], $retrying->pauses);
+        $this->assertApiFailure(
+            fn () => $client->posts->publish(99, $attrs),
+            NotFoundError::class,
+            404,
+            'not_found',
+            "Couldn't find Post",
+            $missing['errors'],
+        );
+        $permissionAttrs = [
+            'version' => 5,
+            'status' => 'planned',
+            'review' => 'post-review-token-7',
+        ];
+        $this->assertApiFailure(
+            fn () => $readonly->posts->publish(7, $permissionAttrs),
+            PermissionError::class,
+            403,
+            'action_forbidden',
+            'This API key is read only',
+            $readonlyError['errors'],
+            ['sk-gist-read-only'],
+        );
+        $this->assertApiFailure(
+            fn () => $oauth->posts->publish(7, $permissionAttrs),
+            PermissionError::class,
+            403,
+            'action_forbidden',
+            'Feedback access denied',
+            $forbidden['errors'],
+            ['oauth-no-publish'],
+        );
+        self::assertSame(
+            $published,
+            $retrying->posts->publish(7, [
+                'version' => 6,
+                'status' => 'planned',
+                'review' => 'post-review-token-7',
+            ]),
+        );
+        self::assertSame([1.0], $retrying->pauses);
+        $countAfterRetry = $retrying->http->requestCount();
+        self::assertSame(5, $countAfterRetry);
+        $this->assertApiFailure(
+            fn () => $retrying->posts->publish(7, [
+                'version' => 7,
+                'status' => 'planned',
+                'review' => 'post-review-token-7',
+            ]),
+            ServerError::class,
+            503,
+            null,
+            'Unavailable',
+            [],
+        );
+        self::assertSame($countAfterRetry + 1, $retrying->http->requestCount());
+        try {
+            $retrying->posts->publish(7, [
+                'version' => 8,
+                'status' => 'planned',
+                'review' => 'post-review-token-7',
+            ]);
+            self::fail('Expected ConnectionError');
+        } catch (ConnectionError $error) {
+            self::assertSame($cause, $error->cause);
+            self::assertStringNotContainsString('tok', (string) $error);
+        }
+        self::assertSame($countAfterRetry + 2, $retrying->http->requestCount());
+        self::assertSame([1.0], $retrying->pauses);
+        self::assertSame([], $client->pauses);
+        self::assertSame([], $readonly->pauses);
+        self::assertSame([], $oauth->pauses);
+        self::assertSame($originalAttrs, $attrs);
+        foreach ([$client, $readonly, $oauth, $retrying] as $instance) {
+            $this->assertCredentialsHidden(
+                $instance,
+                ['tok', 'sk-gist-read-only', 'oauth-no-publish'],
+            );
+        }
+
+        $requests = $client->http->requests();
+        self::assertCount(7, $requests);
+        $expectedClient = [
+            ['POST', $encodedUrl, $publishBody],
+        ];
+        foreach (array_keys($invalidPayloads) as $body) {
+            $expectedClient[] = ['POST', $url, $body];
+        }
+        $expectedClient[] = ['POST', $missingUrl, $publishBody];
+        foreach ($expectedClient as $index => [$method, $urlExpected, $body]) {
+            $this->assertRequest($requests[$index], $method, $urlExpected, $body);
+        }
+        $this->assertSingleRequest(
+            $readonly,
+            'POST',
+            $url,
+            '{"version":5,"status":"planned","review":"post-review-token-7"}',
+            'Bearer sk-gist-read-only',
+        );
+        $this->assertSingleRequest(
+            $oauth,
+            'POST',
+            $url,
+            '{"version":5,"status":"planned","review":"post-review-token-7"}',
+            'Bearer oauth-no-publish',
+        );
+        $retryingRequests = $retrying->http->requests();
+        self::assertCount(7, $retryingRequests);
+        $expectedRetrying = [
+            ['POST', $url, '{"version":2,"status":"planned","review":"stale-review"}'],
+            ['POST', $url, '{"version":1,"status":"planned","review":"post-review-token-7"}'],
+            ['POST', $url, '{"version":2,"status":"in_progress","review":"post-review-token-7"}'],
+            ['POST', $url, '{"version":6,"status":"planned","review":"post-review-token-7"}'],
+            ['POST', $url, '{"version":6,"status":"planned","review":"post-review-token-7"}'],
+            ['POST', $url, '{"version":7,"status":"planned","review":"post-review-token-7"}'],
+            ['POST', $url, '{"version":8,"status":"planned","review":"post-review-token-7"}'],
+        ];
+        foreach ($expectedRetrying as $index => [$method, $urlExpected, $body]) {
+            $this->assertRequest($retryingRequests[$index], $method, $urlExpected, $body);
+        }
+        $all = array_merge(
+            $requests,
+            $readonly->http->requests(),
+            $oauth->http->requests(),
+            $retryingRequests,
+        );
+        self::assertCount(16, $all);
+        foreach ($all as $request) {
+            self::assertSame('POST', $request->method);
+            self::assertStringEndsWith('/publish', $request->url);
+            self::assertStringNotContainsString('?', $request->url);
+            self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+            foreach (['/preview', '/unpublish', '/status_preview', '/change_status'] as $action) {
+                self::assertStringNotContainsString($action, $request->url);
+            }
+        }
+    }
+
+    public function testRES_421_posts_unpublish_unpublishes_the_expected_version_and_unwraps_the_unpublished_post_envelope(): void
+    {
+        $client = new TestClient();
+        $unpublished = $this->unpublishedPost();
+        $client->http->json(200, ['post' => $unpublished, 'extra' => 'ignored']);
+        $attrs = ['version' => 4];
+        $originalAttrs = $attrs;
+
+        $result = $client->posts->unpublish(8, $attrs);
+
+        self::assertSame($unpublished, $result);
+        self::assertSame('unpublished', $result['state']);
+        self::assertSame(5, $result['version']);
+        self::assertSame('in_progress', $result['status']);
+        self::assertSame($this->livePost()['draft'], $result['draft']);
+        self::assertSame($this->livePost()['live'], $result['live']);
+        self::assertSame($originalAttrs, $attrs);
+        $request = $this->assertSingleRequest(
+            $client,
+            'POST',
+            'https://api.getgist.com/posts/8/unpublish',
+            '{"version":4}',
+        );
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+        self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+        self::assertStringNotContainsString('?', $request->url);
+        self::assertSame(1, $client->http->requestCount());
+    }
+
+    public function testRES_422_posts_unpublish_sends_only_version_validates_inputs_enforces_permissions_and_never_retries_an_uncertain_unpublish(): void
+    {
+        $client = new TestClient();
+        $readonly = new TestClient('sk-gist-read-only');
+        $oauth = new TestClient('oauth-no-publish');
+        $retrying = new TestClient(maxRetries: 2);
+        $url = 'https://api.getgist.com/posts/8/unpublish';
+        $encodedUrl = 'https://api.getgist.com/posts/p%2F1%20%2B%40%2Ev1/unpublish';
+        $draftUrl = 'https://api.getgist.com/posts/7/unpublish';
+        $missingUrl = 'https://api.getgist.com/posts/99/unpublish';
+        $attrs = ['version' => 4];
+        $originalAttrs = $attrs;
+        $invalidPayloads = [
+            '{}' => [],
+            '{"version":"4"}' => ['version' => '4'],
+            '{"version":4,"status":"planned"}' => ['version' => 4, 'status' => 'planned'],
+            '{"version":4,"review":"post-review-token-7"}' => [
+                'version' => 4,
+                'review' => 'post-review-token-7',
+            ],
+        ];
+        $conflict = [
+            'errors' => [[
+                'code' => 'not_valid',
+                'field' => 'post',
+                'value' => null,
+                'message' => 'Feedback changed or already exists',
+            ]],
+        ];
+        $invalid = [
+            'errors' => [['code' => 'invalid_record', 'message' => 'Invalid Feedback parameters']],
+        ];
+        $readonlyError = [
+            'errors' => [['code' => 'action_forbidden', 'message' => 'This API key is read only']],
+        ];
+        $forbidden = [
+            'errors' => [['code' => 'action_forbidden', 'message' => 'Feedback access denied']],
+        ];
+        $missing = [
+            'errors' => [[
+                'code' => 'not_found',
+                'field' => null,
+                'value' => null,
+                'message' => "Couldn't find Post",
+            ]],
+        ];
+        $unavailable = ['status' => 'error', 'errors' => 'Unavailable'];
+        $cause = new RuntimeException('read timed out');
+        $unpublished = $this->unpublishedPost();
+        $client->http->json(422, $invalid);
+        for ($index = 0; $index < 4; $index++) {
+            $client->http->json(422, $invalid);
+        }
+        $client->http->json(409, $conflict);
+        $client->http->json(404, $missing);
+        $retrying->http->json(409, $conflict);
+        $retrying->http->json(429, ['message' => 'Too many requests']);
+        $retrying->http->json(200, ['post' => $unpublished]);
+        $retrying->http->json(503, $unavailable);
+        $retrying->http->fail(TransportFailure::readTimeout($cause));
+        $readonly->http->json(403, $readonlyError);
+        $oauth->http->json(403, $forbidden);
+
+        foreach ([null, '', ' ', '.', '..'] as $invalidId) {
+            $message = in_array($invalidId, [null, '', ' '], true) ? 'id is required' : 'id is invalid';
+            $this->assertInvalidArgument(fn () => $client->posts->unpublish($invalidId, $attrs), $message);
+        }
+        $this->assertTypeError(
+            fn () => $client->posts->unpublish(8, 'bad'),
+            'attributes must be an associative array',
+        );
+        $this->assertInvalidArgument(
+            fn () => $client->posts->unpublish(8, ['not', 'a', 'map']),
+            'attributes must be an associative array',
+        );
+        $this->assertInvalidArgument(
+            fn () => $client->posts->unpublish('.', 'bad'),
+            'id is invalid',
+        );
+        self::assertSame(0, $client->http->requestCount());
+
+        $this->assertApiFailure(
+            fn () => $client->posts->unpublish('p/1 +@.v1', $attrs),
+            UnprocessableEntityError::class,
+            422,
+            'invalid_record',
+            'Invalid Feedback parameters',
+            $invalid['errors'],
+        );
+        foreach ($invalidPayloads as $payload) {
+            $this->assertApiFailure(
+                fn () => $client->posts->unpublish(8, $payload),
+                UnprocessableEntityError::class,
+                422,
+                'invalid_record',
+                'Invalid Feedback parameters',
+                $invalid['errors'],
+            );
+        }
+        self::assertSame($originalAttrs, $attrs);
+        $this->assertApiFailure(
+            fn () => $retrying->posts->unpublish(8, ['version' => 3]),
+            ApiError::class,
+            409,
+            'not_valid',
+            'Feedback changed or already exists',
+            $conflict['errors'],
+        );
+        self::assertSame(1, $retrying->http->requestCount());
+        self::assertSame([], $retrying->pauses);
+        $this->assertApiFailure(
+            fn () => $client->posts->unpublish(7, ['version' => 2]),
+            ApiError::class,
+            409,
+            'not_valid',
+            'Feedback changed or already exists',
+            $conflict['errors'],
+        );
+        $this->assertApiFailure(
+            fn () => $client->posts->unpublish(99, $attrs),
+            NotFoundError::class,
+            404,
+            'not_found',
+            "Couldn't find Post",
+            $missing['errors'],
+        );
+        $this->assertApiFailure(
+            fn () => $readonly->posts->unpublish(8, ['version' => 5]),
+            PermissionError::class,
+            403,
+            'action_forbidden',
+            'This API key is read only',
+            $readonlyError['errors'],
+            ['sk-gist-read-only'],
+        );
+        $this->assertApiFailure(
+            fn () => $oauth->posts->unpublish(8, ['version' => 5]),
+            PermissionError::class,
+            403,
+            'action_forbidden',
+            'Feedback access denied',
+            $forbidden['errors'],
+            ['oauth-no-publish'],
+        );
+        self::assertSame($unpublished, $retrying->posts->unpublish(8, ['version' => 6]));
+        self::assertSame([1.0], $retrying->pauses);
+        $countAfterRetry = $retrying->http->requestCount();
+        self::assertSame(3, $countAfterRetry);
+        $this->assertApiFailure(
+            fn () => $retrying->posts->unpublish(8, ['version' => 7]),
+            ServerError::class,
+            503,
+            null,
+            'Unavailable',
+            [],
+        );
+        self::assertSame($countAfterRetry + 1, $retrying->http->requestCount());
+        try {
+            $retrying->posts->unpublish(8, ['version' => 8]);
+            self::fail('Expected ConnectionError');
+        } catch (ConnectionError $error) {
+            self::assertSame($cause, $error->cause);
+            self::assertStringNotContainsString('tok', (string) $error);
+        }
+        self::assertSame($countAfterRetry + 2, $retrying->http->requestCount());
+        self::assertSame([1.0], $retrying->pauses);
+        self::assertSame([], $client->pauses);
+        self::assertSame([], $readonly->pauses);
+        self::assertSame([], $oauth->pauses);
+        self::assertSame($originalAttrs, $attrs);
+        foreach ([$client, $readonly, $oauth, $retrying] as $instance) {
+            $this->assertCredentialsHidden(
+                $instance,
+                ['tok', 'sk-gist-read-only', 'oauth-no-publish'],
+            );
+        }
+
+        $requests = $client->http->requests();
+        self::assertCount(7, $requests);
+        $expectedClient = [
+            ['POST', $encodedUrl, '{"version":4}'],
+        ];
+        foreach (array_keys($invalidPayloads) as $body) {
+            $expectedClient[] = ['POST', $url, $body];
+        }
+        $expectedClient[] = ['POST', $draftUrl, '{"version":2}'];
+        $expectedClient[] = ['POST', $missingUrl, '{"version":4}'];
+        foreach ($expectedClient as $index => [$method, $urlExpected, $body]) {
+            $this->assertRequest($requests[$index], $method, $urlExpected, $body);
+        }
+        $this->assertSingleRequest(
+            $readonly,
+            'POST',
+            $url,
+            '{"version":5}',
+            'Bearer sk-gist-read-only',
+        );
+        $this->assertSingleRequest(
+            $oauth,
+            'POST',
+            $url,
+            '{"version":5}',
+            'Bearer oauth-no-publish',
+        );
+        $retryingRequests = $retrying->http->requests();
+        self::assertCount(5, $retryingRequests);
+        $expectedRetrying = [
+            ['POST', $url, '{"version":3}'],
+            ['POST', $url, '{"version":6}'],
+            ['POST', $url, '{"version":6}'],
+            ['POST', $url, '{"version":7}'],
+            ['POST', $url, '{"version":8}'],
+        ];
+        foreach ($expectedRetrying as $index => [$method, $urlExpected, $body]) {
+            $this->assertRequest($retryingRequests[$index], $method, $urlExpected, $body);
+        }
+        $all = array_merge(
+            $requests,
+            $readonly->http->requests(),
+            $oauth->http->requests(),
+            $retryingRequests,
+        );
+        self::assertCount(14, $all);
+        foreach ($all as $request) {
+            self::assertSame('POST', $request->method);
+            self::assertStringEndsWith('/unpublish', $request->url);
+            self::assertStringNotContainsString('?', $request->url);
+            self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+            foreach (['/preview', '/publish', '/status_preview', '/change_status'] as $action) {
+                self::assertStringNotContainsString($action, $request->url);
+            }
+        }
+    }
+
+    public function testRES_423_posts_status_preview_previews_with_explicit_false_update_both_and_unwraps_the_preview(): void
+    {
+        $client = new TestClient();
+        $preview = $this->statusPreview();
+        $client->http->json(200, ['preview' => $preview, 'extra' => 'ignored']);
+        $attrs = ['version' => 4, 'status' => 'planned', 'update_both' => false];
+        $originalAttrs = $attrs;
+
+        $result = $client->posts->statusPreview(8, $attrs);
+
+        self::assertSame($preview, $result);
+        self::assertSame('status-review-token-8', $result['review']);
+        self::assertSame('planned', $result['next_post']);
+        self::assertSame('published', $result['state']);
+        self::assertTrue($result['can_update_both']);
+        self::assertSame($originalAttrs, $attrs);
+        self::assertFalse($attrs['update_both']);
+        $request = $this->assertSingleRequest(
+            $client,
+            'POST',
+            'https://api.getgist.com/posts/8/status_preview',
+            '{"version":4,"status":"planned","update_both":false}',
+        );
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+        self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+        self::assertStringNotContainsString('?', $request->url);
+        self::assertStringContainsString('"update_both":false', (string) $request->body);
+        $decoded = json_decode((string) $request->body, true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame(false, $decoded['update_both']);
+        self::assertSame(1, $client->http->requestCount());
+    }
+
+    public function testRES_424_posts_status_preview_requires_version_and_status_preserves_update_both_rules_enforces_permissions_and_applies_write_retry_rules(): void
+    {
+        $client = new TestClient();
+        $readonly = new TestClient('sk-gist-read-only');
+        $oauth = new TestClient('oauth-no-publish');
+        $retrying = new TestClient(maxRetries: 2);
+        $url = 'https://api.getgist.com/posts/8/status_preview';
+        $encodedUrl = 'https://api.getgist.com/posts/p%2F1%20%2B%40%2Ev1/status_preview';
+        $draftUrl = 'https://api.getgist.com/posts/7/status_preview';
+        $missingUrl = 'https://api.getgist.com/posts/99/status_preview';
+        $statusBody = '{"version":4,"status":"planned","update_both":false}';
+        $attrs = ['version' => 4, 'status' => 'planned', 'update_both' => false];
+        $originalAttrs = $attrs;
+        $invalidPayloads = [
+            '{"status":"planned","update_both":false}' => [
+                'status' => 'planned',
+                'update_both' => false,
+            ],
+            '{"version":0,"status":"planned","update_both":false}' => [
+                'version' => 0,
+                'status' => 'planned',
+                'update_both' => false,
+            ],
+            '{"version":4,"status":"planned","update_both":"no"}' => [
+                'version' => 4,
+                'status' => 'planned',
+                'update_both' => 'no',
+            ],
+            '{"version":4,"status":"planned","update_both":false,"review":"status-review-token-8"}' => [
+                'version' => 4,
+                'status' => 'planned',
+                'update_both' => false,
+                'review' => 'status-review-token-8',
+            ],
+            '{"version":4,"status":"blocked","update_both":false}' => [
+                'version' => 4,
+                'status' => 'blocked',
+                'update_both' => false,
+            ],
+        ];
+        $conflict = [
+            'errors' => [[
+                'code' => 'not_valid',
+                'field' => 'post',
+                'value' => null,
+                'message' => 'Feedback changed or already exists',
+            ]],
+        ];
+        $invalid = [
+            'errors' => [['code' => 'invalid_record', 'message' => 'Invalid Feedback parameters']],
+        ];
+        $readonlyError = [
+            'errors' => [['code' => 'action_forbidden', 'message' => 'This API key is read only']],
+        ];
+        $forbidden = [
+            'errors' => [['code' => 'action_forbidden', 'message' => 'Feedback access denied']],
+        ];
+        $missing = [
+            'errors' => [[
+                'code' => 'not_found',
+                'field' => null,
+                'value' => null,
+                'message' => "Couldn't find Post",
+            ]],
+        ];
+        $unavailable = ['status' => 'error', 'errors' => 'Unavailable'];
+        $cause = new RuntimeException('read timed out');
+        $preview = $this->statusPreview();
+        $client->http->json(422, $invalid);
+        for ($index = 0; $index < 5; $index++) {
+            $client->http->json(422, $invalid);
+        }
+        $client->http->json(409, $conflict);
+        $client->http->json(409, $conflict);
+        $client->http->json(404, $missing);
+        $retrying->http->json(409, $conflict);
+        $retrying->http->json(429, ['message' => 'Too many requests']);
+        $retrying->http->json(200, ['preview' => $preview]);
+        $retrying->http->json(503, $unavailable);
+        $retrying->http->fail(TransportFailure::readTimeout($cause));
+        $readonly->http->json(403, $readonlyError);
+        $oauth->http->json(403, $forbidden);
+
+        foreach ([null, '', ' ', '.', '..'] as $invalidId) {
+            $message = in_array($invalidId, [null, '', ' '], true) ? 'id is required' : 'id is invalid';
+            $this->assertInvalidArgument(fn () => $client->posts->statusPreview($invalidId, $attrs), $message);
+        }
+        $this->assertTypeError(
+            fn () => $client->posts->statusPreview(8, 'bad'),
+            'attributes must be an associative array',
+        );
+        $this->assertInvalidArgument(
+            fn () => $client->posts->statusPreview(8, ['not', 'a', 'map']),
+            'attributes must be an associative array',
+        );
+        $this->assertInvalidArgument(
+            fn () => $client->posts->statusPreview('.', 'bad'),
+            'id is invalid',
+        );
+        self::assertSame(0, $client->http->requestCount());
+
+        $this->assertApiFailure(
+            fn () => $client->posts->statusPreview('p/1 +@.v1', $attrs),
+            UnprocessableEntityError::class,
+            422,
+            'invalid_record',
+            'Invalid Feedback parameters',
+            $invalid['errors'],
+        );
+        foreach ($invalidPayloads as $payload) {
+            $this->assertApiFailure(
+                fn () => $client->posts->statusPreview(8, $payload),
+                UnprocessableEntityError::class,
+                422,
+                'invalid_record',
+                'Invalid Feedback parameters',
+                $invalid['errors'],
+            );
+        }
+        self::assertSame($originalAttrs, $attrs);
+        $this->assertApiFailure(
+            fn () => $retrying->posts->statusPreview(8, [
+                'version' => 3,
+                'status' => 'planned',
+                'update_both' => false,
+            ]),
+            ApiError::class,
+            409,
+            'not_valid',
+            'Feedback changed or already exists',
+            $conflict['errors'],
+        );
+        self::assertSame(1, $retrying->http->requestCount());
+        self::assertSame([], $retrying->pauses);
+        $this->assertApiFailure(
+            fn () => $client->posts->statusPreview(7, [
+                'version' => 2,
+                'status' => 'planned',
+                'update_both' => false,
+            ]),
+            ApiError::class,
+            409,
+            'not_valid',
+            'Feedback changed or already exists',
+            $conflict['errors'],
+        );
+        $this->assertApiFailure(
+            fn () => $client->posts->statusPreview(8, [
+                'version' => 4,
+                'status' => 'planned',
+                'update_both' => true,
+            ]),
+            ApiError::class,
+            409,
+            'not_valid',
+            'Feedback changed or already exists',
+            $conflict['errors'],
+        );
+        $this->assertApiFailure(
+            fn () => $client->posts->statusPreview(99, $attrs),
+            NotFoundError::class,
+            404,
+            'not_found',
+            "Couldn't find Post",
+            $missing['errors'],
+        );
+        $permissionAttrs = [
+            'version' => 5,
+            'status' => 'planned',
+            'update_both' => false,
+        ];
+        $this->assertApiFailure(
+            fn () => $readonly->posts->statusPreview(8, $permissionAttrs),
+            PermissionError::class,
+            403,
+            'action_forbidden',
+            'This API key is read only',
+            $readonlyError['errors'],
+            ['sk-gist-read-only'],
+        );
+        $this->assertApiFailure(
+            fn () => $oauth->posts->statusPreview(8, $permissionAttrs),
+            PermissionError::class,
+            403,
+            'action_forbidden',
+            'Feedback access denied',
+            $forbidden['errors'],
+            ['oauth-no-publish'],
+        );
+        self::assertSame(
+            $preview,
+            $retrying->posts->statusPreview(8, [
+                'version' => 6,
+                'status' => 'planned',
+                'update_both' => false,
+            ]),
+        );
+        self::assertSame([1.0], $retrying->pauses);
+        $countAfterRetry = $retrying->http->requestCount();
+        self::assertSame(3, $countAfterRetry);
+        $this->assertApiFailure(
+            fn () => $retrying->posts->statusPreview(8, [
+                'version' => 7,
+                'status' => 'planned',
+                'update_both' => false,
+            ]),
+            ServerError::class,
+            503,
+            null,
+            'Unavailable',
+            [],
+        );
+        self::assertSame($countAfterRetry + 1, $retrying->http->requestCount());
+        try {
+            $retrying->posts->statusPreview(8, [
+                'version' => 8,
+                'status' => 'planned',
+                'update_both' => false,
+            ]);
+            self::fail('Expected ConnectionError');
+        } catch (ConnectionError $error) {
+            self::assertSame($cause, $error->cause);
+            self::assertStringNotContainsString('tok', (string) $error);
+        }
+        self::assertSame($countAfterRetry + 2, $retrying->http->requestCount());
+        self::assertSame([1.0], $retrying->pauses);
+        self::assertSame([], $client->pauses);
+        self::assertSame([], $readonly->pauses);
+        self::assertSame([], $oauth->pauses);
+        self::assertSame($originalAttrs, $attrs);
+        foreach ([$client, $readonly, $oauth, $retrying] as $instance) {
+            $this->assertCredentialsHidden(
+                $instance,
+                ['tok', 'sk-gist-read-only', 'oauth-no-publish'],
+            );
+        }
+
+        $requests = $client->http->requests();
+        self::assertCount(9, $requests);
+        $expectedClient = [
+            ['POST', $encodedUrl, $statusBody],
+        ];
+        foreach (array_keys($invalidPayloads) as $body) {
+            $expectedClient[] = ['POST', $url, $body];
+        }
+        $expectedClient[] = [
+            'POST',
+            $draftUrl,
+            '{"version":2,"status":"planned","update_both":false}',
+        ];
+        $expectedClient[] = [
+            'POST',
+            $url,
+            '{"version":4,"status":"planned","update_both":true}',
+        ];
+        $expectedClient[] = ['POST', $missingUrl, $statusBody];
+        foreach ($expectedClient as $index => [$method, $urlExpected, $body]) {
+            $this->assertRequest($requests[$index], $method, $urlExpected, $body);
+        }
+        $this->assertSingleRequest(
+            $readonly,
+            'POST',
+            $url,
+            '{"version":5,"status":"planned","update_both":false}',
+            'Bearer sk-gist-read-only',
+        );
+        $this->assertSingleRequest(
+            $oauth,
+            'POST',
+            $url,
+            '{"version":5,"status":"planned","update_both":false}',
+            'Bearer oauth-no-publish',
+        );
+        $retryingRequests = $retrying->http->requests();
+        self::assertCount(5, $retryingRequests);
+        $expectedRetrying = [
+            ['POST', $url, '{"version":3,"status":"planned","update_both":false}'],
+            ['POST', $url, '{"version":6,"status":"planned","update_both":false}'],
+            ['POST', $url, '{"version":6,"status":"planned","update_both":false}'],
+            ['POST', $url, '{"version":7,"status":"planned","update_both":false}'],
+            ['POST', $url, '{"version":8,"status":"planned","update_both":false}'],
+        ];
+        foreach ($expectedRetrying as $index => [$method, $urlExpected, $body]) {
+            $this->assertRequest($retryingRequests[$index], $method, $urlExpected, $body);
+        }
+        $all = array_merge(
+            $requests,
+            $readonly->http->requests(),
+            $oauth->http->requests(),
+            $retryingRequests,
+        );
+        self::assertCount(16, $all);
+        foreach ($all as $request) {
+            self::assertSame('POST', $request->method);
+            self::assertStringEndsWith('/status_preview', $request->url);
+            self::assertStringNotContainsString('?', $request->url);
+            self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+            foreach (['/preview', '/publish', '/unpublish', '/change_status'] as $action) {
+                self::assertStringNotContainsString($action, $request->url);
+            }
+        }
+    }
+
+    public function testRES_425_posts_change_status_applies_the_caller_approved_status_change_and_unwraps_the_updated_post(): void
+    {
+        $client = new TestClient();
+        $changed = $this->changedStatusPost();
+        $client->http->json(200, ['post' => $changed, 'extra' => 'ignored']);
+        $attrs = [
+            'version' => 4,
+            'status' => 'planned',
+            'update_both' => false,
+            'review' => 'status-review-token-8',
+        ];
+        $originalAttrs = $attrs;
+
+        $result = $client->posts->changeStatus(8, $attrs);
+
+        self::assertSame($changed, $result);
+        self::assertSame('published', $result['state']);
+        self::assertSame(5, $result['version']);
+        self::assertSame('planned', $result['status']);
+        self::assertSame($this->livePost()['draft'], $result['draft']);
+        self::assertSame($this->livePost()['live'], $result['live']);
+        self::assertSame($originalAttrs, $attrs);
+        self::assertFalse($attrs['update_both']);
+        $request = $this->assertSingleRequest(
+            $client,
+            'POST',
+            'https://api.getgist.com/posts/8/change_status',
+            '{"version":4,"status":"planned","update_both":false,"review":"status-review-token-8"}',
+        );
+        self::assertSame('Bearer tok', $request->headers['Authorization'] ?? null);
+        self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+        self::assertStringNotContainsString('?', $request->url);
+        self::assertSame(1, $client->http->requestCount());
+    }
+
+    public function testRES_426_posts_change_status_rejects_missing_or_stale_reviews_and_versions_validates_inputs_enforces_permissions_and_applies_write_retry_rules(): void
+    {
+        $client = new TestClient();
+        $readonly = new TestClient('sk-gist-read-only');
+        $oauth = new TestClient('oauth-no-publish');
+        $retrying = new TestClient(maxRetries: 2);
+        $url = 'https://api.getgist.com/posts/8/change_status';
+        $encodedUrl = 'https://api.getgist.com/posts/p%2F1%20%2B%40%2Ev1/change_status';
+        $draftUrl = 'https://api.getgist.com/posts/7/change_status';
+        $missingUrl = 'https://api.getgist.com/posts/99/change_status';
+        $changeBody = '{"version":4,"status":"planned","update_both":false,"review":"status-review-token-8"}';
+        $attrs = [
+            'version' => 4,
+            'status' => 'planned',
+            'update_both' => false,
+            'review' => 'status-review-token-8',
+        ];
+        $originalAttrs = $attrs;
+        $invalidPayloads = [
+            '{"status":"planned"}' => ['status' => 'planned'],
+            '{"version":4,"status":"planned","review":"   "}' => [
+                'version' => 4,
+                'status' => 'planned',
+                'review' => '   ',
+            ],
+            '{"version":"4","status":"planned","review":"status-review-token-8"}' => [
+                'version' => '4',
+                'status' => 'planned',
+                'review' => 'status-review-token-8',
+            ],
+            '{"version":4,"status":"planned","review":"status-review-token-8","extra":true}' => [
+                'version' => 4,
+                'status' => 'planned',
+                'review' => 'status-review-token-8',
+                'extra' => true,
+            ],
+            '{"version":4,"status":"blocked","review":"status-review-token-8"}' => [
+                'version' => 4,
+                'status' => 'blocked',
+                'review' => 'status-review-token-8',
+            ],
+        ];
+        $conflict = [
+            'errors' => [[
+                'code' => 'not_valid',
+                'field' => 'post',
+                'value' => null,
+                'message' => 'Feedback changed or already exists',
+            ]],
+        ];
+        $invalid = [
+            'errors' => [['code' => 'invalid_record', 'message' => 'Invalid Feedback parameters']],
+        ];
+        $readonlyError = [
+            'errors' => [['code' => 'action_forbidden', 'message' => 'This API key is read only']],
+        ];
+        $forbidden = [
+            'errors' => [['code' => 'action_forbidden', 'message' => 'Feedback access denied']],
+        ];
+        $missing = [
+            'errors' => [[
+                'code' => 'not_found',
+                'field' => null,
+                'value' => null,
+                'message' => "Couldn't find Post",
+            ]],
+        ];
+        $unavailable = ['status' => 'error', 'errors' => 'Unavailable'];
+        $cause = new RuntimeException('read timed out');
+        $changed = $this->changedStatusPost();
+        $client->http->json(422, $invalid);
+        for ($index = 0; $index < 5; $index++) {
+            $client->http->json(422, $invalid);
+        }
+        $client->http->json(409, $conflict);
+        $client->http->json(404, $missing);
+        for ($index = 0; $index < 3; $index++) {
+            $retrying->http->json(409, $conflict);
+        }
+        $retrying->http->json(429, ['message' => 'Too many requests']);
+        $retrying->http->json(200, ['post' => $changed]);
+        $retrying->http->json(503, $unavailable);
+        $retrying->http->fail(TransportFailure::readTimeout($cause));
+        $readonly->http->json(403, $readonlyError);
+        $oauth->http->json(403, $forbidden);
+
+        foreach ([null, '', ' ', '.', '..'] as $invalidId) {
+            $message = in_array($invalidId, [null, '', ' '], true) ? 'id is required' : 'id is invalid';
+            $this->assertInvalidArgument(fn () => $client->posts->changeStatus($invalidId, $attrs), $message);
+        }
+        $this->assertTypeError(
+            fn () => $client->posts->changeStatus(8, 'bad'),
+            'attributes must be an associative array',
+        );
+        $this->assertInvalidArgument(
+            fn () => $client->posts->changeStatus(8, ['not', 'a', 'map']),
+            'attributes must be an associative array',
+        );
+        $this->assertInvalidArgument(
+            fn () => $client->posts->changeStatus('.', 'bad'),
+            'id is invalid',
+        );
+        self::assertSame(0, $client->http->requestCount());
+
+        $this->assertApiFailure(
+            fn () => $client->posts->changeStatus('p/1 +@.v1', $attrs),
+            UnprocessableEntityError::class,
+            422,
+            'invalid_record',
+            'Invalid Feedback parameters',
+            $invalid['errors'],
+        );
+        foreach ($invalidPayloads as $payload) {
+            $this->assertApiFailure(
+                fn () => $client->posts->changeStatus(8, $payload),
+                UnprocessableEntityError::class,
+                422,
+                'invalid_record',
+                'Invalid Feedback parameters',
+                $invalid['errors'],
+            );
+        }
+        self::assertSame($originalAttrs, $attrs);
+        $conflicts = [
+            [
+                'version' => 4,
+                'status' => 'planned',
+                'update_both' => false,
+                'review' => 'stale-status-review',
+            ],
+            [
+                'version' => 3,
+                'status' => 'planned',
+                'update_both' => false,
+                'review' => 'status-review-token-8',
+            ],
+            [
+                'version' => 4,
+                'status' => 'in_progress',
+                'update_both' => false,
+                'review' => 'status-review-token-8',
+            ],
+        ];
+        foreach ($conflicts as $conflictAttrs) {
+            $this->assertApiFailure(
+                fn () => $retrying->posts->changeStatus(8, $conflictAttrs),
+                ApiError::class,
+                409,
+                'not_valid',
+                'Feedback changed or already exists',
+                $conflict['errors'],
+            );
+        }
+        self::assertSame(3, $retrying->http->requestCount());
+        self::assertSame([], $retrying->pauses);
+        $this->assertApiFailure(
+            fn () => $client->posts->changeStatus(7, [
+                'version' => 2,
+                'status' => 'planned',
+                'update_both' => false,
+                'review' => 'status-review-token-7',
+            ]),
+            ApiError::class,
+            409,
+            'not_valid',
+            'Feedback changed or already exists',
+            $conflict['errors'],
+        );
+        $this->assertApiFailure(
+            fn () => $client->posts->changeStatus(99, $attrs),
+            NotFoundError::class,
+            404,
+            'not_found',
+            "Couldn't find Post",
+            $missing['errors'],
+        );
+        $permissionAttrs = [
+            'version' => 5,
+            'status' => 'planned',
+            'update_both' => false,
+            'review' => 'status-review-token-8',
+        ];
+        $this->assertApiFailure(
+            fn () => $readonly->posts->changeStatus(8, $permissionAttrs),
+            PermissionError::class,
+            403,
+            'action_forbidden',
+            'This API key is read only',
+            $readonlyError['errors'],
+            ['sk-gist-read-only'],
+        );
+        $this->assertApiFailure(
+            fn () => $oauth->posts->changeStatus(8, $permissionAttrs),
+            PermissionError::class,
+            403,
+            'action_forbidden',
+            'Feedback access denied',
+            $forbidden['errors'],
+            ['oauth-no-publish'],
+        );
+        self::assertSame(
+            $changed,
+            $retrying->posts->changeStatus(8, [
+                'version' => 6,
+                'status' => 'planned',
+                'update_both' => false,
+                'review' => 'status-review-token-8',
+            ]),
+        );
+        self::assertSame([1.0], $retrying->pauses);
+        $countAfterRetry = $retrying->http->requestCount();
+        self::assertSame(5, $countAfterRetry);
+        $this->assertApiFailure(
+            fn () => $retrying->posts->changeStatus(8, [
+                'version' => 7,
+                'status' => 'planned',
+                'update_both' => false,
+                'review' => 'status-review-token-8',
+            ]),
+            ServerError::class,
+            503,
+            null,
+            'Unavailable',
+            [],
+        );
+        self::assertSame($countAfterRetry + 1, $retrying->http->requestCount());
+        try {
+            $retrying->posts->changeStatus(8, [
+                'version' => 8,
+                'status' => 'planned',
+                'update_both' => false,
+                'review' => 'status-review-token-8',
+            ]);
+            self::fail('Expected ConnectionError');
+        } catch (ConnectionError $error) {
+            self::assertSame($cause, $error->cause);
+            self::assertStringNotContainsString('tok', (string) $error);
+        }
+        self::assertSame($countAfterRetry + 2, $retrying->http->requestCount());
+        self::assertSame([1.0], $retrying->pauses);
+        self::assertSame([], $client->pauses);
+        self::assertSame([], $readonly->pauses);
+        self::assertSame([], $oauth->pauses);
+        self::assertSame($originalAttrs, $attrs);
+        foreach ([$client, $readonly, $oauth, $retrying] as $instance) {
+            $this->assertCredentialsHidden(
+                $instance,
+                ['tok', 'sk-gist-read-only', 'oauth-no-publish'],
+            );
+        }
+
+        $requests = $client->http->requests();
+        self::assertCount(8, $requests);
+        $expectedClient = [
+            ['POST', $encodedUrl, $changeBody],
+        ];
+        foreach (array_keys($invalidPayloads) as $body) {
+            $expectedClient[] = ['POST', $url, $body];
+        }
+        $expectedClient[] = [
+            'POST',
+            $draftUrl,
+            '{"version":2,"status":"planned","update_both":false,"review":"status-review-token-7"}',
+        ];
+        $expectedClient[] = ['POST', $missingUrl, $changeBody];
+        foreach ($expectedClient as $index => [$method, $urlExpected, $body]) {
+            $this->assertRequest($requests[$index], $method, $urlExpected, $body);
+        }
+        $this->assertSingleRequest(
+            $readonly,
+            'POST',
+            $url,
+            '{"version":5,"status":"planned","update_both":false,"review":"status-review-token-8"}',
+            'Bearer sk-gist-read-only',
+        );
+        $this->assertSingleRequest(
+            $oauth,
+            'POST',
+            $url,
+            '{"version":5,"status":"planned","update_both":false,"review":"status-review-token-8"}',
+            'Bearer oauth-no-publish',
+        );
+        $retryingRequests = $retrying->http->requests();
+        self::assertCount(7, $retryingRequests);
+        $expectedRetrying = [
+            ['POST', $url, '{"version":4,"status":"planned","update_both":false,"review":"stale-status-review"}'],
+            ['POST', $url, '{"version":3,"status":"planned","update_both":false,"review":"status-review-token-8"}'],
+            ['POST', $url, '{"version":4,"status":"in_progress","update_both":false,"review":"status-review-token-8"}'],
+            ['POST', $url, '{"version":6,"status":"planned","update_both":false,"review":"status-review-token-8"}'],
+            ['POST', $url, '{"version":6,"status":"planned","update_both":false,"review":"status-review-token-8"}'],
+            ['POST', $url, '{"version":7,"status":"planned","update_both":false,"review":"status-review-token-8"}'],
+            ['POST', $url, '{"version":8,"status":"planned","update_both":false,"review":"status-review-token-8"}'],
+        ];
+        foreach ($expectedRetrying as $index => [$method, $urlExpected, $body]) {
+            $this->assertRequest($retryingRequests[$index], $method, $urlExpected, $body);
+        }
+        $all = array_merge(
+            $requests,
+            $readonly->http->requests(),
+            $oauth->http->requests(),
+            $retryingRequests,
+        );
+        self::assertCount(17, $all);
+        foreach ($all as $request) {
+            self::assertSame('POST', $request->method);
+            self::assertStringEndsWith('/change_status', $request->url);
+            self::assertStringNotContainsString('?', $request->url);
+            self::assertSame('application/json', $request->headers['Content-Type'] ?? null);
+            foreach (['/preview', '/publish', '/unpublish', '/status_preview'] as $action) {
+                self::assertStringNotContainsString($action, $request->url);
+            }
+        }
+    }
+
     public function testPostsExposesStableResourceWithoutLeakingCredentials(): void
     {
         $client = new TestClient();
@@ -962,7 +2471,7 @@ final class PostsTest extends TestCase
         self::assertStringNotContainsString('tok', var_export($client->posts, true));
         self::assertStringNotContainsString('tok', print_r($client->posts, true));
         foreach (['preview', 'publish', 'unpublish', 'statusPreview', 'changeStatus'] as $method) {
-            self::assertFalse(method_exists($client->posts, $method));
+            self::assertTrue(method_exists($client->posts, $method));
         }
         self::assertSame(0, $client->http->requestCount());
     }
@@ -979,29 +2488,130 @@ final class PostsTest extends TestCase
                 fn () => $client->posts->update($invalid, $attrs),
                 $message,
             );
+            $this->assertInvalidArgument(
+                fn () => $client->posts->preview($invalid, $attrs),
+                $message,
+            );
+            $this->assertInvalidArgument(
+                fn () => $client->posts->publish($invalid, $attrs),
+                $message,
+            );
+            $this->assertInvalidArgument(
+                fn () => $client->posts->unpublish($invalid, $attrs),
+                $message,
+            );
+            $this->assertInvalidArgument(
+                fn () => $client->posts->statusPreview($invalid, $attrs),
+                $message,
+            );
+            $this->assertInvalidArgument(
+                fn () => $client->posts->changeStatus($invalid, $attrs),
+                $message,
+            );
         }
         $this->assertTypeError(
             fn () => $client->posts->create('bad'),
             'attributes must be an associative array',
         );
-        $this->assertTypeError(
-            fn () => $client->posts->update(42, 'bad'),
-            'attributes must be an associative array',
-        );
+        foreach (['update', 'preview', 'publish', 'unpublish', 'statusPreview', 'changeStatus'] as $method) {
+            $this->assertTypeError(
+                fn () => $client->posts->{$method}(42, 'bad'),
+                'attributes must be an associative array',
+            );
+            $this->assertInvalidArgument(
+                fn () => $client->posts->{$method}(42, ['not', 'a', 'map']),
+                'attributes must be an associative array',
+            );
+            $this->assertInvalidArgument(
+                fn () => $client->posts->{$method}('.', 'bad'),
+                'id is invalid',
+            );
+        }
         $this->assertInvalidArgument(
             fn () => $client->posts->create(['not', 'a', 'map']),
             'attributes must be an associative array',
         );
-        $this->assertInvalidArgument(
-            fn () => $client->posts->update(42, ['not', 'a', 'map']),
-            'attributes must be an associative array',
-        );
-        $this->assertInvalidArgument(
-            fn () => $client->posts->update('.', 'bad'),
-            'id is invalid',
-        );
 
         self::assertSame(0, $client->http->requestCount());
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function postPreview(): array
+    {
+        return [
+            'post' => $this->draftPost(),
+            'status' => 'planned',
+            'idea_status' => 'open',
+            'audience' => [
+                'news_center_id' => null,
+                'ideas_on' => true,
+                'roadmap_on' => true,
+                'show_considering' => false,
+                'site_live' => false,
+            ],
+            'names' => [],
+            'image_alts' => [],
+            'links' => [],
+            'images' => 0,
+            'review' => 'post-review-token-7',
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function statusPreview(): array
+    {
+        return [
+            'topic_id' => 57,
+            'idea' => 'planned',
+            'next_idea' => 'planned',
+            'post' => 'in_progress',
+            'next_post' => 'planned',
+            'state' => 'published',
+            'live_title' => 'Scheduled exports',
+            'can_update_both' => true,
+            'notification' => 'followers',
+            'review' => 'status-review-token-8',
+            'stops_release' => false,
+            'shared_release' => false,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function publishedPost(): array
+    {
+        return array_merge($this->draftPost(), [
+            'state' => 'published',
+            'version' => 3,
+            'live' => $this->draftPost()['draft'],
+        ]);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function unpublishedPost(): array
+    {
+        return array_merge($this->livePost(), [
+            'state' => 'unpublished',
+            'version' => 5,
+        ]);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function changedStatusPost(): array
+    {
+        return array_merge($this->livePost(), [
+            'status' => 'planned',
+            'version' => 5,
+        ]);
     }
 
     /**
@@ -1114,7 +2724,11 @@ final class PostsTest extends TestCase
             print_r($client->posts, true),
         ] as $text) {
             foreach ($credentials as $credential) {
-                self::assertStringNotContainsString($credential, $text);
+                self::assertSame(
+                    0,
+                    preg_match('/\b' . preg_quote($credential, '/') . '\b/', $text),
+                    'Credential leaked in client representation',
+                );
             }
         }
     }
@@ -1136,6 +2750,36 @@ final class PostsTest extends TestCase
             self::fail('Expected TypeError');
         } catch (TypeError $exception) {
             self::assertSame($message, $exception->getMessage());
+        }
+    }
+
+    /**
+     * @param class-string<ApiError> $class
+     * @param list<array<string, mixed>> $errors
+     * @param list<string> $credentials
+     */
+    private function assertApiFailure(
+        callable $call,
+        string $class,
+        int $status,
+        ?string $apiCode,
+        string $message,
+        array $errors,
+        array $credentials = ['tok'],
+    ): void {
+        try {
+            $call();
+            self::fail('Expected ' . $class);
+        } catch (\Throwable $error) {
+            self::assertSame($class, $error::class);
+            self::assertInstanceOf(ApiError::class, $error);
+            self::assertSame($status, $error->status);
+            self::assertSame($apiCode, $error->apiCode);
+            self::assertSame($message, $error->getMessage());
+            self::assertSame($errors, $error->errors);
+            foreach ($credentials as $credential) {
+                self::assertStringNotContainsString($credential, (string) $error);
+            }
         }
     }
 }

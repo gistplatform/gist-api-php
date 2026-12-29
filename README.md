@@ -106,7 +106,7 @@ OAuth access tokens work only on the resources an app's scopes cover; elsewhere 
 | `insights->extract`, `insights->extraction` | No: full workspace API key only; read-only keys get `403` and OAuth tokens get `401` |
 | `boards` (`list`, `find`) | Yes, with the `read_ideas` scope; read-only keys may read |
 | `roadmap` (`list`, `find`) | Yes, with the `read_ideas` scope; read-only keys may read |
-| `posts` (`list`, `find`, `create`, `update`) | Yes, with the `publish_feedback` scope; read-only keys get `403`, even on GET |
+| `posts` (`list`, `find`, `create`, `update`, `preview`, `publish`, `unpublish`, `statusPreview`, `changeStatus`) | Yes, with the `publish_feedback` scope; read-only keys get `403`, even on GET |
 | `client->tokenInfo()` | Yes, with any valid token |
 | Everything else: `events->track`, subscription types, segments, forms, campaigns, companies, company properties, contact notes, company notes, pipelines, stages, deals, articles, collections, help center contents, article redirects, assets, news centers, news items, ecommerce | No: API key only |
 
@@ -968,9 +968,47 @@ $updated = $client->posts->update(
     assignee_id: null,
     version: $post['version'],
 );
+
+// Preview version 2 and inspect the proposed publication without displaying the review token
+$publishPreview = $client->posts->preview(7, version: 2, status: 'planned');
+print_r(array_diff_key($publishPreview, ['review' => true]));
+echo "Publish this version? [y/N] ";
+if (strtolower(trim((string) fgets(STDIN))) === 'y') {
+    $published = $client->posts->publish(
+        7,
+        version: 2,
+        status: 'planned',
+        review: $publishPreview['review'],
+    );
+}
+
+// Unpublish a different post by its version only, after its own explicit approval
+echo "Unpublish post 9 at version 6? [y/N] ";
+if (strtolower(trim((string) fgets(STDIN))) === 'y') {
+    $unpublished = $client->posts->unpublish(9, version: 6);
+}
+
+// Preview a status change with explicit update_both false; inspect before approving
+$statusPreview = $client->posts->statusPreview(
+    8,
+    version: 4,
+    status: 'planned',
+    update_both: false,
+);
+print_r(array_diff_key($statusPreview, ['review' => true]));
+echo "Change this status? [y/N] ";
+if (strtolower(trim((string) fgets(STDIN))) === 'y') {
+    $changed = $client->posts->changeStatus(
+        8,
+        version: 4,
+        status: 'planned',
+        update_both: false,
+        review: $statusPreview['review'],
+    );
+}
 ```
 
-`posts->list`, `posts->find`, `posts->create` and `posts->update` require OAuth scope `publish_feedback` or a full workspace API key; read-only keys get `403` even on `GET` (`Feedback access denied` from the controller, while blocked writes use `This API key is read only`), and OAuth tokens without `publish_feedback` get `403`. Every operation requires Feedback availability and a portal with posts ready; missing, hidden or unavailable posts, ideas and portals return `404` (`Gist\Api\NotFoundError`, message `Couldn't find Post`). `posts->list` takes optional `state` (`draft`, `published` or `unpublished`), `idea_id` and paging (`page`, `per_page`; default page 1, per_page 50, max 60) and returns a `Gist\Api\Page` with `posts` records and `pages`; `total_count` stays on the wire outside the page, filters are preserved across lazy `nextPage()` and `autoPagingIter()` links without prefetching, and next links resolve only against the configured `baseUrl` and stop on repeated links. Unknown filters, invalid `state` or `idea_id`, and malformed paging are sent unchanged and rejected by the server with `422` (`Gist\Api\UnprocessableEntityError`, code `invalid_record`, message `Invalid Feedback parameters`); an unknown positive `idea_id` returns an empty page. Every post keeps `id`, `idea_id`, `state`, integer `version`, `status`, separate `draft` and `live` objects with `title`, `body_html`, `board_id` and `assignee_id` (`live` is null while unpublished), `votes` and any unknown fields. `posts->find` validates `id` locally before any request (`InvalidArgumentException`, `id is required` or `id is invalid`), percent-encodes the path segment once, sends GET with no query or body, and unwraps the `post` envelope. `posts->create` sends one POST with the caller's flat attributes and no query; the server creates a draft from `idea_id`, and a duplicate current post returns plain `Gist\Api\ApiError` with status `409` (`not_valid`, field `post`, message `Feedback changed or already exists`) without updating the existing post. `posts->update` sends one PATCH with the caller's full draft (`title`, `body_html`, `board_id`, `assignee_id`, integer `version`) and no query, preserving explicit JSON `null` for `board_id` and `assignee_id`; a stale or mismatched version returns `409` (`not_valid`) without previewing or publishing, and missing or extra keys, invalid fields and query parameters are server validation errors (`422`). Neither write strips unknown keys or mutates your arrays. `posts->list` and `posts->find` follow shared GET retry rules; `posts->create` and `posts->update` retry `429` and pre-connection failures only and are never retried after an uncertain delivery, read timeout, reset or `5xx`. Publication, preview and status actions are not part of this resource.
+`posts->list`, `posts->find`, `posts->create`, `posts->update`, `posts->preview`, `posts->publish`, `posts->unpublish`, `posts->statusPreview` and `posts->changeStatus` require OAuth scope `publish_feedback` or a full workspace API key; read-only keys get `403` even on `GET` (`Feedback access denied` from the controller, while blocked writes use `This API key is read only`), and OAuth tokens without `publish_feedback` get `403`. Every operation requires Feedback availability and a portal with posts ready; missing, hidden or unavailable posts, ideas and portals return `404` (`Gist\Api\NotFoundError`, message `Couldn't find Post`). `posts->list` takes optional `state` (`draft`, `published` or `unpublished`), `idea_id` and paging (`page`, `per_page`; default page 1, per_page 50, max 60) and returns a `Gist\Api\Page` with `posts` records and `pages`; `total_count` stays on the wire outside the page, filters are preserved across lazy `nextPage()` and `autoPagingIter()` links without prefetching, and next links resolve only against the configured `baseUrl` and stop on repeated links. Unknown filters, invalid `state` or `idea_id`, and malformed paging are sent unchanged and rejected by the server with `422` (`Gist\Api\UnprocessableEntityError`, code `invalid_record`, message `Invalid Feedback parameters`); an unknown positive `idea_id` returns an empty page. Every post keeps `id`, `idea_id`, `state`, integer `version`, `status`, separate `draft` and `live` objects with `title`, `body_html`, `board_id` and `assignee_id` (`live` is null while unpublished), `votes` and any unknown fields. `posts->find` validates `id` locally before any request (`InvalidArgumentException`, `id is required` or `id is invalid`), percent-encodes the path segment once, sends GET with no query or body, and unwraps the `post` envelope. `posts->create` sends one POST with the caller's flat attributes and no query; the server creates a draft from `idea_id`, and a duplicate current post returns plain `Gist\Api\ApiError` with status `409` (`not_valid`, field `post`, message `Feedback changed or already exists`) without updating the existing post. `posts->update` sends one PATCH with the caller's full draft (`title`, `body_html`, `board_id`, `assignee_id`, integer `version`) and no query, preserving explicit JSON `null` for `board_id` and `assignee_id`; a stale or mismatched version returns `409` (`not_valid`) without previewing or publishing, and missing or extra keys, invalid fields and query parameters are server validation errors (`422`). `posts->preview` sends exact integer `version` and `status` attributes and returns the unwrapped `preview` object with its `review`, warning fields and draft snapshot without writing. `posts->publish` sends exact `version`, `status` and the caller-supplied `review` from the matching approved preview; a stale or mismatched review or version raises plain `Gist\Api\ApiError` with status `409` (`not_valid`, field `post`, message `Feedback changed or already exists`) without writing or refreshing the preview, and success returns the published `post` envelope with `live` copied from the reviewed draft and the incremented `version`. `posts->unpublish` is an independent action that sends only integer `version` and returns the `post` envelope with `state` `unpublished`; a stale version or a post that is not published returns `409`. `posts->statusPreview` requires `version` and `status` plus optional strict boolean `update_both` (explicit `false` is preserved in the JSON body and never omitted or defaulted; `true` requires a live post with sync disabled), writes nothing, and unwraps the `preview` envelope with `topic_id`, `idea`, `next_idea`, `post`, `next_post`, `state`, `live_title`, `can_update_both`, `notification`, `review`, `stops_release` and `shared_release`. `posts->changeStatus` sends the same `version`, `status` and `update_both` with the explicit `review` from the matching status preview; a stale or mismatched review or version and an `update_both` conflict return `409` without refreshing the preview or writing, and success returns the updated `post` envelope. The client adds no local business validation and never infers approval, review, status, `update_both` or version, never chains preview to publish or status preview to change status, and percent-encodes path segments once. Neither write strips unknown keys or mutates your arrays. `posts->list` and `posts->find` follow shared GET retry rules; `posts->create`, `posts->update`, `posts->preview`, `posts->publish`, `posts->unpublish`, `posts->statusPreview` and `posts->changeStatus` retry `429` and pre-connection failures only and are never retried after an uncertain delivery, read timeout, reset or `5xx`.
 
 ## Insights
 
@@ -1327,7 +1365,7 @@ composer archive --format=zip --dir=/tmp
 ```
 
 - `vendor/bin/phpunit --log-junit build/junit.xml` runs the offline PHPUnit tests and writes the JUnit report to `build/junit.xml`. Automated tests never call the live API.
-- `php scripts/parity.php` checks callable PHP operations and executed PHPUnit cases against the coverage manifest (`scripts/parity/manifest.json`). It reads `build/junit.xml` by default; pass `--junit=PATH` to use another report. When given the path to the shared SDK contract, it also verifies the manifest against the contract; without it, CI verifies the manifest and executed PHPUnit report alone. The manifest covers 183 operations and 548 named cases.
+- `php scripts/parity.php` checks callable PHP operations and executed PHPUnit cases against the coverage manifest (`scripts/parity/manifest.json`). It reads `build/junit.xml` by default; pass `--junit=PATH` to use another report. When given the path to the shared SDK contract, it also verifies the manifest against the contract; without it, CI verifies the manifest and executed PHPUnit report alone. The manifest covers 188 operations and 558 named cases.
 - `composer archive --format=zip --dir=/tmp` builds the distribution archive. Inspect it before release: it should contain only `composer.json`, `LICENSE`, `README.md`, `CHANGELOG.md` and `src/*.php` (development files, tests, scripts and dotfiles are export-ignored). Install the archive in a clean Composer consumer project with `ext-curl` and no development dependencies to verify autoloading, package identity, MIT license and version.
 - CI runs Composer validation, PHPUnit with the JUnit report, PHPStan at maximum level, the parity check and an archive contents check on PHP 8.1 and the latest stable PHP.
 

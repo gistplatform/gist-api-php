@@ -35,4 +35,59 @@ final class Posts extends ResourceBase
 
         return $this->httpPatch($this->path('posts', $postId), $this->attributes($attrs, $kwargs), 'post');
     }
+
+    public function preview(mixed $id, mixed $attrs = null, mixed ...$kwargs): mixed
+    {
+        $postId = $this->requireId($id);
+
+        return $this->httpPost(
+            $this->path('posts', $postId, 'preview'),
+            $this->attributes($attrs, $kwargs),
+            'preview',
+        );
+    }
+
+    public function publish(mixed $id, mixed $attrs = null, mixed ...$kwargs): mixed
+    {
+        $postId = $this->requireId($id);
+
+        return $this->httpPost(
+            $this->path('posts', $postId, 'publish'),
+            $this->attributes($attrs, $kwargs),
+            'post',
+        );
+    }
+
+    public function unpublish(mixed $id, mixed $attrs = null, mixed ...$kwargs): mixed
+    {
+        $postId = $this->requireId($id);
+
+        return $this->httpPost(
+            $this->path('posts', $postId, 'unpublish'),
+            $this->attributes($attrs, $kwargs),
+            'post',
+        );
+    }
+
+    public function statusPreview(mixed $id, mixed $attrs = null, mixed ...$kwargs): mixed
+    {
+        $postId = $this->requireId($id);
+
+        return $this->httpPost(
+            $this->path('posts', $postId, 'status_preview'),
+            $this->attributes($attrs, $kwargs),
+            'preview',
+        );
+    }
+
+    public function changeStatus(mixed $id, mixed $attrs = null, mixed ...$kwargs): mixed
+    {
+        $postId = $this->requireId($id);
+
+        return $this->httpPost(
+            $this->path('posts', $postId, 'change_status'),
+            $this->attributes($attrs, $kwargs),
+            'post',
+        );
+    }
 }
