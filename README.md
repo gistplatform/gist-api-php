@@ -706,7 +706,7 @@ $closed = $client->tickets->changeStatus(7, state: 'closed', from: ['type' => 'b
 $snoozed = $client->tickets->changeStatus(
     7,
     state: 'snoozed',
-    snooze_until: 1_800_000_000,
+    snooze_until: time() + 3600,
     email: 'ada@example.com',
 );
 ```
